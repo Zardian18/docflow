@@ -252,7 +252,7 @@ export async function seedDemo(
 }
 
 /** Loads a person as the engine sees them: teams and capabilities from the database */
-async function loadUser(db: Db, id: string): Promise<AuthUser> {
+export async function loadUser(db: Db, id: string): Promise<AuthUser> {
   const { rows } = await db.execute<{
     name: string;
     email: string;
@@ -332,13 +332,12 @@ async function addPrivateOrders(db: Db, storage: StorageService, preferred: Pref
   return runScenarios(db, storage, users, buyerIds, 'add-private');
 }
 
-/** Drives the engine through every demo order, as people would, then spreads it over days */
-async function runScenarios(
+export function demoDriver(
   db: Db,
   storage: StorageService,
   users: Record<string, AuthUser>,
   buyerIds: Record<string, string>,
-  mode: 'full' | 'add-private',
+  mode: 'full' | 'add-private' | 'gallery',
 ) {
   // Live PI numbers continue well past the first demo's
   let piNumber = mode === 'full' ? 40 : 100;
@@ -368,13 +367,20 @@ async function runScenarios(
   }
 
   /** One order, recording a virtual day for each step so the timeline can be spread out */
-  async function order(key: string, buyerKey: string, notes: string, startDaysAgo: number) {
+  async function order(
+    key: string,
+    buyerKey: string,
+    notes: string,
+    startDaysAgo: number,
+    gallerySlots?: ReturnType<typeof OrderCreate.parse>['slots'],
+  ) {
     const marks: Array<{ real: Date; day: number }> = [];
     let day = 0;
     // The database and app clocks can differ by a few milliseconds, so each moment is
     // padded on both sides: everything an action writes then falls between its mark and the next
     const pause = () => new Promise((r) => setTimeout(r, 40));
     const mark = async (advance: number) => {
+      if (mode === 'gallery') return;
       await pause();
       day += advance;
       marks.push({ real: new Date(), day });
@@ -389,8 +395,8 @@ async function runScenarios(
        where buyer_id = ${buyerIds[buyerKey]} and slot = 'MARKETING' order by ordinal limit 1`);
     const id = await createOrder(
       db,
-      users[await person(mkt[0]!.id)]!,
-      OrderCreate.parse({ buyerId: buyerIds[buyerKey], notes }),
+      mode === 'gallery' ? users.rohan! : users[await person(mkt[0]!.id)]!,
+      OrderCreate.parse({ buyerId: buyerIds[buyerKey], notes, slots: gallerySlots }),
     );
     /** The people on this order's slot, as keys of `users` */
     const slot = async (name: string) => {
@@ -433,7 +439,8 @@ async function runScenarios(
         approver: (await slot('PI_APPROVER'))[0]!,
         heads: await slot('PI_HEAD'),
       }),
-      piRef: () => `${buyer.pi}/${String(++piNumber).padStart(4, '0')}`,
+      piRef: () =>
+        mode === 'gallery' ? key : `${buyer.pi}/${String(++piNumber).padStart(4, '0')}`,
       products: async () => {
         const rows = await db.execute<{ id: string; name: string }>(
           sql`select id, name from order_products where order_id = ${id} order by position`,
@@ -454,7 +461,7 @@ async function runScenarios(
     o: O,
     who: { creator: string; mkt: string; approver: string; heads: string[]; approvers?: string[] },
     products: string[],
-    opts: { rejectPi?: boolean; stop?: 'head' | 'advance' } = {},
+    opts: { rejectPi?: boolean; stop?: 'head' | 'advance' | 'approver' } = {},
   ) {
     await o.step(0.3, who.creator, 'cbm', {
       action: 'SUBMIT',
@@ -496,6 +503,7 @@ async function runScenarios(
       });
       await o.step(0.5, who.mkt, 'pi_approval', { action: 'APPROVE' });
     }
+    if (opts.stop === 'approver') return;
     // Everyone the stage needs (ALL), or the first (ANY): the live chains can be either
     await approveStage(o, 'pi_approval', 'approver', who.approvers ?? [who.approver], 1);
     if (opts.stop === 'head') return;
@@ -574,7 +582,11 @@ async function runScenarios(
     };
   }
 
-  async function phase2(o: O, rows: Rows, stopAt: 'loops' | 'delivery' | 'qa' | 'end') {
+  async function phase2(
+    o: O,
+    rows: Rows,
+    stopAt: 'loops' | 'delivery' | 'qa' | 'handover' | 'end',
+  ) {
     const products = await o.products();
     const t = tables(o, rows);
     for (const p of products) {
@@ -663,6 +675,7 @@ async function runScenarios(
       comment: 'Replaced damaged cartons',
     });
     await o.step(1, 'farhan', 'production_qa', { action: 'CONFIRM', comment: 'Materials fine' });
+    if (stopAt === 'handover') return;
     const batches: NonNullable<TaskActionRequest['batches']> = [];
     for (const p of products) {
       const batchNo = `DEMO-${batches.length + 1}`;
@@ -701,6 +714,35 @@ async function runScenarios(
   const TPE = { creator: 'sara', mkt: 'rohan', approver: 'priya', heads: ['vikram'] };
   const THC = { creator: 'rahul', mkt: 'nisha', approver: 'arjun', heads: ['meera'] };
 
+  /** Everyone on a stage approves, stopping as soon as the stage moves on (an ANY gate) */
+  async function approveStage(o: O, stepKey: string, stage: string, ids: string[], after = 0.5) {
+    for (const id of ids) {
+      const { rows } = await db.execute<{ status: string; side: string | null }>(
+        sql`select status::text, side from ${tasks} where order_id = ${o.id} and step_key = ${stepKey}`,
+      );
+      if (rows[0]?.status !== 'OPEN' || rows[0].side !== stage) return;
+      await o.step(after, id, stepKey, { action: 'APPROVE' });
+    }
+  }
+  return { order, file, phase1, phase2, ROWS, TPE, THC, payment, approveStage };
+}
+
+/** Drives the engine through every demo order, as people would, then spreads it over days */
+async function runScenarios(
+  db: Db,
+  storage: StorageService,
+  users: Record<string, AuthUser>,
+  buyerIds: Record<string, string>,
+  mode: 'full' | 'add-private',
+) {
+  const { order, file, phase1, phase2, ROWS, TPE, THC, payment, approveStage } = demoDriver(
+    db,
+    storage,
+    users,
+    buyerIds,
+    mode,
+  );
+  type O = Awaited<ReturnType<typeof order>>;
   const made: O[] = [];
   if (mode === 'full') {
     // 1. Phase 1: CBM sent back once, the revision waits for Marketing
@@ -903,16 +945,6 @@ async function runScenarios(
 
   // ---- Orders full of private messages (D31), at different stages ------------------------
 
-  /** Everyone on a stage approves, stopping as soon as the stage moves on (an ANY gate) */
-  async function approveStage(o: O, stepKey: string, stage: string, ids: string[], after = 0.5) {
-    for (const id of ids) {
-      const { rows } = await db.execute<{ status: string; side: string | null }>(
-        sql`select status::text, side from ${tasks} where order_id = ${o.id} and step_key = ${stepKey}`,
-      );
-      if (rows[0]?.status !== 'OPEN' || rows[0].side !== stage) return;
-      await o.step(after, id, stepKey, { action: 'APPROVE' });
-    }
-  }
   /** Shared with these people and teams (approvers and Head Approvers always see it) */
   const priv = (people: string[], teams: Team[] = []) => ({
     employeeIds: people.map((k) => users[k]!.id),

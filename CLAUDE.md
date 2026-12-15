@@ -44,6 +44,7 @@ pnpm 12 via corepack (`corepack enable`, or `corepack pnpm …` if the shims can
 | Cron worker locally | `pnpm --filter @docflow/cron-worker dev`, then `curl http://localhost:8787/cdn-cgi/local/scheduled` |
 | Regenerate Worker types after editing a `wrangler.jsonc` | `pnpm --filter @docflow/cron-worker types` |
 | Local Postgres (needs Docker) | `docker compose up -d` |
+| Additional editable v9 test orders (explicit owner-only command; never runs at startup) | `pnpm --filter @docflow/api seed:gallery --target HOST:PORT/DB --dry-run` (see `docs/editable-test-orders.md` for target guards, apply and UI index) |
 | Demo data into an EMPTY database (refuses production and non-empty DBs) | `pnpm --filter @docflow/api seed:demo` (accounts `<name>@demo.docflow.test`, password `demo-password-1`; 10 orders parked in every phase, spread over realistic days) |
 | Demo data on the live site, right after a reset (no demo Admin; prints a random password once) | `pnpm --filter @docflow/api seed:demo --live` (to reuse the owner's existing demo password, set `SEED_DEMO_PASSWORD` for that one run) |
 | Add the 5 demo orders full of private messages next to existing data (D31; checks first, writes nothing if people/buyers are missing) | `pnpm --filter @docflow/api seed:demo --add-private` |
