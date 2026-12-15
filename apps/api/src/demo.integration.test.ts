@@ -1,5 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { CASES, seedGallery } from './demo/gallery.js';
+import { testEnv } from './test-helpers.js';
 import type { Db } from './db/client.js';
 import { DEMO_PASSWORD, demoEmail, seedDemo } from './demo/seed.js';
 import { MemoryStorage } from './storage/memory.js';
@@ -71,6 +73,53 @@ describe.skipIf(!TEST_DB_URL)('seed:demo (v2)', () => {
   it('refuses to run on a database that already has data', async () => {
     await expect(seedDemo(db, storage)).rejects.toThrow(/only runs on an empty database/);
   });
+
+  it('adds indexed v9 orders once and preserves renamed cases and prior history', async () => {
+    const name = (await db.execute<{ name: string }>(sql`select current_database() as name`))
+      .rows[0]!.name;
+    const seed = (apply: boolean) => seedGallery(db, storage, testEnv(), name, apply);
+    const snapshot = async () =>
+      (
+        await db.execute<{ id: string; ref: string; events: number }>(
+          sql`select o.id,o.ref,count(e.id)::int as events from orders o join order_events e on e.order_id=o.id group by o.id order by o.id`,
+        )
+      ).rows;
+    const before = await snapshot();
+    expect((await seed(false)).map((r) => r.result)).toEqual(CASES.map(() => 'would add'));
+    expect(await snapshot()).toEqual(before);
+    const added = await seed(true);
+    expect(added.map((r) => r.result)).toEqual(CASES.map(() => 'added'));
+    const stages = await db.execute<{ ref: string; phase: number }>(
+      sql`select o.ref,max(t.phase)::int as phase from orders o join tasks t on t.order_id=o.id where o.ref like 'TEST-V9-%' and t.status='OPEN' group by o.ref order by o.ref`,
+    );
+    expect(stages.rows.map((r) => r.phase)).toEqual([
+      1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 1, 2, 3, 3, 2,
+    ]);
+    const packaging = await db.execute<{ step_key: string; holder_team: string }>(
+      sql`select t.step_key,t.holder_team from tasks t join orders o on o.id=t.order_id where o.ref='TEST-V9-21-PACKAGING-RETURN' and t.status='OPEN' and t.step_key='artwork'`,
+    );
+    expect(packaging.rows).toEqual([{ step_key: 'artwork', holder_team: 'DESIGN' }]);
+    const after = await snapshot();
+    expect(after).toHaveLength(before.length + CASES.length);
+    expect(after).toEqual(expect.arrayContaining(before));
+    const sara = await new Client(app).login(demoEmail('sara'), DEMO_PASSWORD);
+    const id = added[0]!.id!;
+    const artwork = await sara.get(`/v1/orders/${id}/artwork`);
+    expect(artwork.json()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ state: 'CLARIFY', actions: ['ANSWER'] }),
+        expect.objectContaining({ state: 'DESIGN' }),
+      ]),
+    );
+    expect(
+      (await sara.put(`/v1/orders/${id}/ref`, { ref: 'User renamed this test order' })).statusCode,
+    ).toBe(204);
+    const edited = await snapshot();
+    const repeat = await seed(true);
+    expect(repeat.map((r) => r.result)).toEqual(CASES.map(() => 'kept'));
+    expect(repeat[0]).toMatchObject({ id, ref: 'User renamed this test order' });
+    expect(await snapshot()).toEqual(edited);
+  }, 180_000);
 
   it('adds the private-message orders next to existing data, as on the live site (D31)', async () => {
     const before = await db.execute<{ n: number; p: number }>(

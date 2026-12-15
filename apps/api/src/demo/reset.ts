@@ -6,10 +6,16 @@ import type { StorageService } from '../storage/storage.js';
 const WIPED = [
   'orders',
   'tasks',
+  'reminder_dismissals',
   'holder_intervals',
   'approval_votes',
   'channel_rounds',
   'documents',
+  'private_attachments',
+  'artwork_requests',
+  'artwork_files',
+  'marketing_update_files',
+  'production_batches',
   'payments',
   'order_components',
   'component_changes',
@@ -45,6 +51,9 @@ async function count(db: DbOrTx, query: ReturnType<typeof sql>) {
   const { rows } = await db.execute<{ n: number }>(query);
   return rows[0]!.n;
 }
+
+// All immutable file copies plus unclaimed uploads, for both dry-run and execution.
+const storedKeys = sql`select file_key as key from documents union select file_key from private_attachments union select file_key from artwork_files union select file_key from marketing_update_files union select object_key from uploads where consumed_at is null`;
 
 /**
  * Checks the accounts to keep and counts what would go. Every kept account must exist, be
@@ -87,10 +96,7 @@ export async function planReset(db: DbOrTx, keepEmails: string[]): Promise<Reset
     sql`select count(*)::int as n from password_tokens where employee_id not in ${keep}`,
   );
   // A submitted upload's own object was already removed when it was copied to documents/
-  const files = await count(
-    db,
-    sql`select count(*)::int as n from (select file_key from documents union select object_key from uploads where consumed_at is null) f`,
-  );
+  const files = await count(db, sql`select count(*)::int as n from (${storedKeys}) f`);
   return { kept: kept.map(({ email, name }) => ({ email, name })), rows, files };
 }
 
@@ -110,9 +116,7 @@ export async function resetData(db: Db, storage: StorageService, keepEmails: str
       sql`lock table ${sql.raw(WIPED.join(', '))}, employees in access exclusive mode`,
     );
     const plan = await planReset(tx, keepEmails);
-    const { rows } = await tx.execute<{ key: string }>(
-      sql`select file_key as key from documents union select object_key from uploads where consumed_at is null`,
-    );
+    const { rows } = await tx.execute<{ key: string }>(storedKeys);
     const emails = list(plan.kept.map((k) => k.email));
     await tx.execute(sql`truncate ${sql.raw(WIPED.join(', '))}`);
     await tx.execute(

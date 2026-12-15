@@ -17,6 +17,7 @@ import {
   PresignResponse,
   SlotAssignment,
   WorkResponse,
+  ProductionDetail,
   type BuyerUpsert,
   type Capability,
   type ChangePasswordRequest,
@@ -26,6 +27,7 @@ import {
   type EmployeeUpdate,
   type ListQuery,
   type LoginRequest,
+  type MarketingUpdate,
   type OrderCreate,
   type OrderListQuery,
   type OrderSlotUpdate,
@@ -122,7 +124,77 @@ function listParams(query: object) {
 /** One path segment; ids come from the URL bar, so a crafted link can't reach another endpoint */
 const seg = encodeURIComponent;
 
+const artworkSchema = z.object({
+  id: z.uuid(),
+  orderId: z.uuid(),
+  productName: z.string(),
+  brief: z.string(),
+  state: z.string(),
+  revision: z.number(),
+  version: z.number(),
+  actions: z.string().array(),
+  coverActions: z.string().array(),
+  coverToken: z.string().nullable(),
+  files: z.array(
+    z.object({ id: z.uuid(), version: z.number(), documentName: z.string(), fileName: z.string() }),
+  ),
+  history: z.array(
+    z.object({
+      actor: z.string(),
+      at: z.string(),
+      comment: z.string().nullable(),
+      details: z.object({ action: z.string() }),
+    }),
+  ),
+});
+export type Artwork = z.infer<typeof artworkSchema>;
 export const api = {
+  artwork: {
+    download: (r: Artwork, fileId: string) =>
+      get(
+        z.object({
+          url: z.url({ protocol: /^https?$/ }),
+          headers: z.object({ 'if-none-match': z.string() }),
+        }),
+        `/v1/orders/${seg(r.orderId)}/artwork/${seg(r.id)}/files/${seg(fileId)}`,
+      ),
+    list: (id: string, signal?: AbortSignal) =>
+      get(artworkSchema.array(), `/v1/orders/${seg(id)}/artwork`, signal),
+    queue: (cover: boolean, signal?: AbortSignal) =>
+      get(
+        z.array(
+          z.object({
+            orderId: z.uuid(),
+            requestId: z.uuid(),
+            ref: z.string(),
+            productName: z.string(),
+          }),
+        ),
+        cover ? '/v1/artwork-work?cover=yes' : '/v1/artwork-work',
+        signal,
+      ),
+    create: (id: string, productName: string, brief: string, preparation: string) =>
+      request(`/v1/orders/${seg(id)}/artwork`, {
+        method: 'POST',
+        body: { productName, brief, preparation },
+      }),
+    act: (
+      r: Artwork,
+      action: string,
+      comment: string,
+      files: { documentName: string; uploadId: string }[],
+    ) =>
+      request(`/v1/orders/${seg(r.orderId)}/artwork/${seg(r.id)}/actions`, {
+        method: 'POST',
+        body: {
+          action,
+          revision: r.revision,
+          coverToken: r.coverActions.includes(action) ? r.coverToken : undefined,
+          comment,
+          files,
+        },
+      }),
+  },
   ping: (signal?: AbortSignal) => get(PingResponse, '/v1/ping', signal),
 
   auth: {
@@ -181,6 +253,8 @@ export const api = {
     list: (query: OrderListQuery, signal?: AbortSignal) =>
       get(paginated(OrderSummary), `/v1/orders?${listParams(query)}`, signal),
     get: (id: string, signal?: AbortSignal) => get(OrderDetail, `/v1/orders/${seg(id)}`, signal),
+    postMarketingUpdate: (id: string, body: MarketingUpdate) =>
+      request(`/v1/orders/${seg(id)}/marketing-updates`, { method: 'POST', body }),
     timeline: (id: string, signal?: AbortSignal) =>
       get(OrderEvent.array(), `/v1/orders/${seg(id)}/timeline`, signal),
     cancel: (id: string, reason: string) =>
@@ -217,6 +291,8 @@ export const api = {
       }),
     update: (id: string, body: ComponentInput) =>
       request(`/v1/components/${seg(id)}`, { method: 'PUT', body }),
+    updateRevision: (id: string, round: string, body: ComponentInput) =>
+      request(`/v1/components/${seg(id)}/revisions/${seg(round)}`, { method: 'PUT', body }),
     remove: (id: string, comment?: string) =>
       request(`/v1/components/${seg(id)}?${listParams({ comment })}`, { method: 'DELETE' }),
     history: (id: string, signal?: AbortSignal) =>
@@ -230,13 +306,25 @@ export const api = {
     /** view: open a PDF or image in the browser; download: save it. */
     fileLink: (id: string, mode: 'view' | 'download' = 'download') =>
       get(
-        z.object({ url: z.httpUrl(), expiresAt: z.string() }),
+        z.object({ url: z.url({ protocol: /^https?$/ }), expiresAt: z.string() }),
         `/v1/documents/${seg(id)}/file?mode=${mode}`,
       ),
   },
 
+  productionDetails: (signal?: AbortSignal) =>
+    get(z.array(ProductionDetail), '/v1/production-details', signal),
+  dismissReminder: (id: string) =>
+    request(`/v1/work/reminders/${seg(id)}/dismiss`, { method: 'POST', body: {} }),
   work: (query: WorkQuery, signal?: AbortSignal) =>
     get(WorkResponse, `/v1/work?${listParams(query)}`, signal),
+
+  privateAttachments: {
+    fileLink: (id: string) =>
+      get(
+        z.object({ url: z.url({ protocol: /^https?$/ }), expiresAt: z.string() }),
+        `/v1/private-attachments/${seg(id)}/file`,
+      ),
+  },
 
   notices: {
     read: (id: string) => request(`/v1/notices/${seg(id)}/read`, { method: 'POST' }),

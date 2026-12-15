@@ -8,20 +8,25 @@ import {
   type WorkItem,
   type WorkQuery,
 } from '@docflow/shared';
+import { ArtworkQueue } from '@/components/CbmArtwork';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { SearchField, useDebounced } from '@/components/ListControls';
 import { DocumentButtons } from '@/components/DocumentButtons';
+import { ProductionDetails } from './ProductionDetails';
+import { ReminderList } from './ReminderList';
 import { NoticeList } from './NoticeList';
 import { ChoiceSelect } from '@/components/ListFilters';
 import { PageBody, PageHeader } from '@/components/PageHeader';
 import { ResponsiveTable, type Column } from '@/components/ResponsiveTable';
-import { EmptyState } from '@/components/States';
+import { EmptyState, ErrorState, ListSkeleton } from '@/components/States';
+import { Phase3Clock } from '@/components/Phase3Clock';
 import { StatusPill } from '@/components/StatusPill';
 import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
+import { workPollInterval } from '@/lib/work-arrivals';
 import { useMe } from '@/lib/auth';
 import { formatDate, formatDateTime } from '@/lib/format';
 import { clockText, days, waitedFor } from '@/lib/labels';
@@ -51,8 +56,9 @@ export function WorkPage() {
   const get = (k: string) => params.get(k) ?? undefined;
   // "Shared with you" is a page tab, not a team: the API gets every tab's work (D29)
   const shared = get('tab') === 'shared';
+  const notifications = get('tab') === 'notifications';
   const query: WorkQuery = {
-    tab: shared ? undefined : (get('tab') as WorkQuery['tab']),
+    tab: shared || notifications ? undefined : (get('tab') as WorkQuery['tab']),
     buyerId: get('buyerId'),
     stepKey: get('stepKey'),
     tag: TAGS.includes(get('tag') as Tag) ? (get('tag') as Tag) : undefined,
@@ -71,10 +77,10 @@ export function WorkPage() {
     setParams(next, { replace: true });
   };
   const work = useQuery({
-    queryKey: ['work', query],
+    queryKey: ['work', 'dashboard', me.id, query],
     queryFn: ({ signal }) => api.work(query, signal),
     placeholderData: keepPreviousData,
-    refetchInterval: 60_000,
+    refetchInterval: workPollInterval,
     refetchOnWindowFocus: true,
   });
 
@@ -87,7 +93,7 @@ export function WorkPage() {
 
   const showTags = me.teams.includes('MATERIALS') && (!query.tab || query.tab === 'MATERIALS');
   const filtered = Boolean(query.buyerId || query.stepKey || query.tag || query.q);
-  const total = work.data?.tabs.reduce((n, t) => n + t.count, 0);
+  const total = work.data?.tabs.reduce((n, t) => n + (t.tab === 'COVER' ? 0 : t.count), 0);
 
   const columns: Column<WorkItem>[] = [
     {
@@ -103,7 +109,7 @@ export function WorkPage() {
     },
     {
       key: 'step',
-      header: 'Waiting for you',
+      header: query.tab === 'COVER' ? 'Available to cover' : 'Waiting for you',
       cell: (w) => (
         <span className="flex flex-col gap-1">
           <span>
@@ -111,7 +117,7 @@ export function WorkPage() {
             {w.productName && <span className="text-muted-foreground"> · {w.productName}</span>}
           </span>
           <span className="flex flex-wrap gap-1.5">
-            <StatusPill tone="blue">{w.as.label}</StatusPill>
+            <StatusPill tone="blue">{w.cover ? `Cover for ${w.as.label}` : w.as.label}</StatusPill>
             {w.tag && <StatusPill tone="grey">{TAG_LABEL[w.tag]}</StatusPill>}
           </span>
         </span>
@@ -119,7 +125,7 @@ export function WorkPage() {
     },
     {
       key: 'documents',
-      header: 'Latest document',
+      header: 'Documents',
       cell: (w) =>
         w.documents.length === 0 ? (
           <span className="text-muted-foreground">—</span>
@@ -127,7 +133,9 @@ export function WorkPage() {
           <ul className="flex flex-col gap-1.5">
             {w.documents.map((d) => (
               <li key={d.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="text-muted-foreground text-xs">{DOC_KIND_LABEL[d.kind]}</span>
+                <span className="text-muted-foreground text-xs wrap-anywhere">
+                  {d.documentName ?? DOC_KIND_LABEL[d.kind]}
+                </span>
                 <DocumentButtons doc={d} size="xs" />
               </li>
             ))}
@@ -148,7 +156,7 @@ export function WorkPage() {
     },
     {
       key: 'held',
-      header: 'With you in total',
+      header: query.tab === 'COVER' ? 'With holder in total' : 'With you in total',
       sortKey: 'held',
       className: 'whitespace-nowrap',
       cell: (w) => (w.held ? days(w.held.days) : '—'),
@@ -160,6 +168,11 @@ export function WorkPage() {
         <span className="text-muted-foreground flex flex-col text-xs">
           <span>Order: {clockText(w.trackerB)}</span>
           <span>Production: {clockText(w.trackerA)}</span>
+          {w.phase3Tracker && (
+            <span>
+              Phase 3 elapsed: <Phase3Clock tracker={w.phase3Tracker} />
+            </span>
+          )}
         </span>
       ),
     },
@@ -172,6 +185,8 @@ export function WorkPage() {
         description="Everything waiting for you, the longest-waiting first"
       />
       <PageBody>
+        <ArtworkQueue cover={query.tab === 'COVER'} />
+        <ProductionDetails />
         <div
           role="tablist"
           aria-label="Work by team"
@@ -179,10 +194,20 @@ export function WorkPage() {
         >
           {[
             { tab: '', label: 'All my work', count: total },
-            ...(work.data?.tabs ?? []),
-            { tab: 'shared', label: 'Shared with you', count: work.data?.notices.length },
+            ...(work.data?.tabs.filter((t) => t.tab === 'COVER') ?? []),
+            {
+              tab: 'notifications',
+              label: 'Notifications',
+              count: work.data?.reminders.length || undefined,
+            },
+            ...(work.data?.tabs.filter((t) => t.tab !== 'COVER') ?? []),
+            {
+              tab: 'shared',
+              label: 'Shared with you',
+              count: work.data?.notices.filter((n) => n.unread).length || undefined,
+            },
           ].map((t) => {
-            const active = (shared ? 'shared' : (query.tab ?? '')) === t.tab;
+            const active = (get('tab') ?? '') === t.tab;
             // Unread shared messages stand out until they're read (D31)
             const alert = t.tab === 'shared' && (t.count ?? 0) > 0;
             return (
@@ -197,7 +222,7 @@ export function WorkPage() {
                   active
                     ? 'border-primary text-primary font-medium'
                     : 'text-muted-foreground hover:text-foreground border-transparent',
-                  alert && 'bg-primary-soft text-primary font-semibold',
+                  alert && 'bg-status-red-bg text-status-red font-semibold',
                 )}
               >
                 {t.label}
@@ -206,7 +231,7 @@ export function WorkPage() {
                     className={cn(
                       'rounded-full px-1.5 text-xs tabular-nums',
                       alert
-                        ? 'bg-primary text-primary-foreground font-semibold'
+                        ? 'bg-destructive text-white font-semibold'
                         : active
                           ? 'bg-primary-soft text-primary'
                           : 'bg-muted text-muted-foreground',
@@ -220,10 +245,24 @@ export function WorkPage() {
           })}
         </div>
 
-        {shared ? (
+        {notifications ? (
+          work.isPending ? (
+            <ListSkeleton />
+          ) : work.isError ? (
+            <ErrorState error={work.error} onRetry={() => work.refetch()} />
+          ) : (
+            <ReminderList reminders={work.data.reminders} viewerId={me.id} />
+          )
+        ) : shared ? (
           <NoticeList notices={work.data?.notices ?? []} />
         ) : (
           <>
+            {query.tab === 'COVER' && (
+              <p className="text-muted-foreground mb-3 text-sm">
+                Help with operational tasks without taking over the assignment. Approval votes stay
+                personal.
+              </p>
+            )}
             <section aria-label="Filters" className="bg-card mb-4 rounded-xl border p-3 sm:p-4">
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 <SearchField

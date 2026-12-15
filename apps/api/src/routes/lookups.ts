@@ -8,6 +8,7 @@ import {
 import { and, asc, eq, or, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
+import { withCapability } from '../auth/sessions.js';
 import { buyers, employeeCapabilities, employees } from '../db/schema.js';
 import { notFound } from '../errors.js';
 import { requireCapability, requireUser } from '../plugins/auth.js';
@@ -27,11 +28,12 @@ export const lookupRoutes: FastifyPluginAsyncZod<RouteDeps> = async (app, { db }
       db
         .select({ id: employees.id, name: employees.name, email: employees.email })
         .from(employees)
-        .innerJoin(employeeCapabilities, eq(employeeCapabilities.employeeId, employees.id))
+
         .where(
           and(
             eq(employees.isActive, true),
-            eq(employeeCapabilities.capability, query.capability),
+            sql`exists (select 1 from ${employeeCapabilities}
+              where ${employeeCapabilities.employeeId} = ${employees.id} and ${withCapability(query.capability)})`,
             query.q ? sql`lower(${employees.name}) like ${prefixPattern(query.q)}` : undefined,
           ),
         )

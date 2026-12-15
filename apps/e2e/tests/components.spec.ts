@@ -19,10 +19,23 @@ test('the last Deliver Date opens Production QA; the change is in the row histor
   await expect(waiting).toContainText(/counting/);
   await expect(waiting).toContainText('Still needed: Deliver Date');
   await expectAccessible(page, 'component tables');
+  // Only a Why, nothing else changed: it still shows in Notes (this used to be dropped)
+  const raw = page
+    .getByRole('row')
+    .filter({ hasText: 'Dextrose anhydrous' })
+    .filter({ visible: true })
+    .first();
+  await raw.getByRole('button', { name: /^Edit / }).click();
+  await page.getByRole('dialog').getByLabel(/Why/).fill('Supplier confirmed by phone');
+  await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(raw).toContainText('Supplier confirmed by phone');
+  await expect(raw).toContainText('Kabir Singh');
+
   await waiting.getByRole('button', { name: /^Edit / }).click();
   const dialog = page.getByRole('dialog');
-  const today = new Date().toISOString().slice(0, 10);
-  await dialog.getByLabel('Deliver Date').fill(today);
+  await expect(dialog.locator('input[type=date]')).toHaveCount(1); // factual buyer PO date
+  await dialog.getByRole('checkbox', { name: 'Record delivery' }).check();
   await dialog.getByLabel('TNS Remark (manufacturer)').fill('Delivered in full');
   await dialog.getByLabel(/Why/).fill('Truck arrived this morning');
   await expectAccessible(page, 'component dialog');
@@ -39,18 +52,8 @@ test('the last Deliver Date opens Production QA; the change is in the row histor
       .filter({ visible: true }),
   ).toHaveCount(1);
 
-  // Only a Why, nothing else changed: it still shows in Notes (this used to be dropped)
-  const raw = page
-    .getByRole('row')
-    .filter({ hasText: 'Dextrose anhydrous' })
-    .filter({ visible: true })
-    .first();
-  await raw.getByRole('button', { name: /^Edit / }).click();
-  await page.getByRole('dialog').getByLabel(/Why/).fill('Supplier confirmed by phone');
-  await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
-  await expect(page.getByRole('dialog')).toBeHidden();
-  await expect(raw).toContainText('Supplier confirmed by phone');
-  await expect(raw).toContainText('Kabir Singh');
+  // At QA handoff the original stays readable but no longer editable.
+  await expect(page.getByRole('button', { name: /^Edit / })).toHaveCount(0);
 
   // History shows who changed what, and why
   await page

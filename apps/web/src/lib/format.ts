@@ -3,6 +3,15 @@ import { format } from 'date-fns';
 /** "24 Aug 2026", as in the designs. */
 export const formatDate = (iso: string) => format(new Date(iso), 'd MMM yyyy');
 
+const indiaDate = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Kolkata',
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+});
+
+export const formatIndiaDate = (iso: string) => indiaDate.format(new Date(iso));
+
 /** "23 Aug 2026, 10:14 AM", as in the approval history of screens 07/08. */
 export const formatDateTime = (iso: string) => format(new Date(iso), 'd MMM yyyy, h:mm a');
 

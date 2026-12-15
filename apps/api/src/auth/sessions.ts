@@ -1,5 +1,5 @@
-import type { Capability, Team } from '@docflow/shared';
-import { and, eq, gt, isNull, ne, sql } from 'drizzle-orm';
+import { canonicalCapability, type Capability, type Team } from '@docflow/shared';
+import { and, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
 import type { DbOrTx } from '../db/client.js';
 import { employeeCapabilities, employees, sessions, teamMembers } from '../db/schema.js';
 import { hashToken, newToken } from './crypto.js';
@@ -25,8 +25,15 @@ export const teamsOf = sql<Team[]>`coalesce(
   (select array_agg(tm.team::text order by tm.team) from ${teamMembers} tm where tm.employee_id = ${EMPLOYEE_ID}),
   '{}')`;
 export const capabilitiesOf = sql<Capability[]>`coalesce(
-  (select array_agg(ec.capability::text order by ec.capability) from ${employeeCapabilities} ec where ec.employee_id = ${EMPLOYEE_ID}),
-  '{}')`;
+  (select array_agg(distinct (case when ec.capability = 'HEAD_APPROVER' then 'APPROVER' else ec.capability::text end))
+     from ${employeeCapabilities} ec where ec.employee_id = ${EMPLOYEE_ID}), '{}')`;
+
+/** Accept the old filter as an alias; also cover mixed-version membership rows. */
+export function withCapability(capability: Capability) {
+  return canonicalCapability(capability) === 'APPROVER'
+    ? inArray(employeeCapabilities.capability, ['APPROVER', 'HEAD_APPROVER'])
+    : eq(employeeCapabilities.capability, capability);
+}
 
 export async function createSession(
   db: DbOrTx,

@@ -117,7 +117,7 @@ describe.skipIf(!TEST_DB_URL)('buyer chains, order numbers and documents to revi
       people: [{ id: ids.appr1 }],
     });
     expect(d.editableSlots).toEqual(
-      expect.arrayContaining(['PI_APPROVER', 'PI_HEAD', 'PAY_APPROVER', 'BOL_HEAD']),
+      expect.arrayContaining(['PI_APPROVER', 'PI_HEAD', 'PAY_APPROVER', 'PAY_HEAD']),
     );
     expect((await detail('creator')).editableSlots).toEqual([]);
   });
@@ -137,7 +137,7 @@ describe.skipIf(!TEST_DB_URL)('buyer chains, order numbers and documents to revi
       people: [{ id: ids.appr1 }, { id: ids.appr2 }, { id: ids.appr3 }],
     });
     // The same people rules as everywhere: the capability is needed
-    const bad = await putSlot('mkt', 'PI_HEAD', { employeeIds: [ids.appr1], gate: 'ALL' });
+    const bad = await putSlot('mkt', 'PI_HEAD', { employeeIds: [ids.creator], gate: 'ALL' });
     expect(bad.statusCode).toBe(400);
     const events = (await as.admin!.get(`/v1/orders/${orderId}/timeline`)).json();
     expect(events.find((e: { type: string }) => e.type === 'SLOT_CHANGED')).toMatchObject({

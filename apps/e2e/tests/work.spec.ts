@@ -46,7 +46,7 @@ test('named people see their approvals under "Named on orders"', async ({ browse
   await expect(
     page
       .getByRole('main')
-      .getByText(/PI approval · Head Approver/)
+      .getByText(/PI approval · Approver 2/)
       .filter({ visible: true })
       .first(),
   ).toBeVisible();

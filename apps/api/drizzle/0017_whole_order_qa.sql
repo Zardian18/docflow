@@ -1,0 +1,3 @@
+ALTER TABLE "channel_rounds" ADD COLUMN "revision_rows" jsonb;--> statement-breakpoint
+ALTER TABLE "component_changes" ADD COLUMN "revision_round_id" uuid;--> statement-breakpoint
+ALTER TABLE "component_changes" ADD CONSTRAINT "component_changes_revision_round_id_channel_rounds_id_fk" FOREIGN KEY ("revision_round_id") REFERENCES "public"."channel_rounds"("id") ON DELETE no action ON UPDATE no action;

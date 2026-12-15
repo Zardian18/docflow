@@ -1,7 +1,8 @@
 import type { OrderDetail } from '@docflow/shared';
 import { sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Db } from './db/client.js';
+import { planReset } from './demo/reset.js';
 import { DEMO_PASSWORD, demoEmail, seedDemo } from './demo/seed.js';
 import { MemoryStorage } from './storage/memory.js';
 import { Client, createEmployee, resetDb, setupTestDb, TEST_DB_URL, testApp } from './test-db.js';
@@ -91,6 +92,7 @@ describe.skipIf(!TEST_DB_URL)('private messages, Phase 2 privacy, payment proof 
       taskId: string | null;
       comment: string | null;
       privateTo: string[] | null;
+      attachment: { id: string; fileName: string } | null;
     }>;
   const secret = 'Batch format still wrong (private)';
 
@@ -130,12 +132,27 @@ describe.skipIf(!TEST_DB_URL)('private messages, Phase 2 privacy, payment proof 
     const annexure = (await detail('lina', loops)).tasks.find(
       (t) => t.stepKey === 'annexure' && t.actions.includes('RETURN'),
     )!;
+    const before = await planReset(db, [demoEmail('admin')]);
+    const upload = await as.lina!.post('/v1/uploads/presign', {
+      fileName: 'private-note.pdf',
+      contentType: PDF,
+      size: pdf.length,
+    });
+    const { uploadId } = upload.json();
+    const key = await db.execute<{ object_key: string }>(
+      sql`select object_key from uploads where id = ${uploadId}`,
+    );
+    storage.upload(key.rows[0]!.object_key, pdf, PDF);
     const res = await as.lina!.post(`/v1/tasks/${annexure.id}/actions`, {
       action: 'RETURN',
       comment: secret,
-      privateTo: { employeeIds: [ids.rohan], teams: [] },
+      privateTo: { employeeIds: [ids.rohan], teams: [], attachmentUploadId: uploadId },
     });
     expect(res.statusCode, res.body).toBe(204);
+
+    const after = await planReset(db, [demoEmail('admin')]);
+    expect(after.files).toBe(before.files + 1);
+    expect(after.rows.private_attachments).toBe(1);
 
     const verdictOf = (d: OrderDetail) =>
       d.rounds.find((r) => r.taskId === annexure.id && r.verdictComment === secret);
@@ -151,15 +168,31 @@ describe.skipIf(!TEST_DB_URL)('private messages, Phase 2 privacy, payment proof 
     // approvers and Head Approvers, Admin
     for (const who of ['lina', 'kabir', 'rohan', 'priya', 'vikram', 'admin']) {
       const d = await detail(who, loops);
+      // Only the waiting team and eligible cover actors already in the audience see the handoff.
+      expect(
+        d.tasks.filter((t) => t.incomingComment === secret).map((t) => t.id),
+        who,
+      ).toEqual(['kabir', 'priya', 'vikram'].includes(who) ? [annexure.id] : []);
       expect([...(verdictOf(d)?.verdictPrivateTo ?? [])].sort(), who).toEqual(sharedWith);
       const e = (await timeline(who, loops)).find((x) => x.comment === secret);
       expect(e?.type, who).toBe('RETURNED');
+      expect(e?.attachment, who).toMatchObject({ fileName: 'private-note.pdf' });
+      expect(
+        (await as[who]!.get(`/v1/private-attachments/${e!.attachment!.id}/file`)).statusCode,
+      ).toBe(200);
+      expect(d.documents.some((doc) => doc.fileName === 'private-note.pdf')).toBe(false);
       expect([...(e?.privateTo ?? [])].sort(), who).toEqual(sharedWith);
     }
     // Not in it: nothing at all, not even that something was returned
     for (const who of ['ananya', 'farhan', 'mira']) {
       const d = await detail(who, loops);
       expect(verdictOf(d), who).toBeUndefined();
+      const attachment = (await timeline('lina', loops)).find(
+        (x) => x.comment === secret,
+      )!.attachment!;
+      expect((await as[who]!.get(`/v1/private-attachments/${attachment.id}/file`)).statusCode).toBe(
+        404,
+      );
       expect(
         d.rounds.some((r) => r.taskId === annexure.id && r.verdictComment === null && r.verdict),
         who,
@@ -190,7 +223,9 @@ describe.skipIf(!TEST_DB_URL)('private messages, Phase 2 privacy, payment proof 
     const [mine] = await notices('rohan');
     expect((await as.ananya!.post(`/v1/notices/${mine!.id}/read`)).statusCode).toBe(404);
     expect((await as.rohan!.post(`/v1/notices/${mine!.id}/read`)).statusCode).toBe(204);
-    expect(await notices('rohan')).toEqual([]);
+    expect(await notices('rohan')).toMatchObject([
+      { id: mine!.id, unread: false, attachment: { fileName: 'private-note.pdf' } },
+    ]);
   });
 
   it('the payment proof: Accounts and the approvers only, with a notice for the approvers', async () => {
@@ -208,16 +243,54 @@ describe.skipIf(!TEST_DB_URL)('private messages, Phase 2 privacy, payment proof 
       sql`select object_key from uploads where id = ${uploadId}`,
     );
     storage.upload(rows[0]!.object_key, pdf, PDF);
+    const extra = (
+      await as.pooja!.post('/v1/uploads/presign', {
+        fileName: 'payment-note.pdf',
+        contentType: PDF,
+        size: pdf.length,
+      })
+    ).json().uploadId as string;
+    const extraKey = await db.execute<{ object_key: string }>(
+      sql`select object_key from uploads where id = ${extra}`,
+    );
+    storage.upload(extraKey.rows[0]!.object_key, pdf, PDF);
     const res = await as.pooja!.post(`/v1/tasks/${task.id}/actions`, {
+      privateTo: { teams: ['DESIGN'], attachmentUploadId: extra },
+      comment: 'Design-only payment handoff',
       action: 'COMPLETE',
       payment: {
-        receivedOn: new Date().toISOString().slice(0, 10),
         amount: '2500000',
         currency: 'INR',
       },
       uploads: [{ uploadId, kind: 'PAYMENT_PROOF' }],
     });
     expect(res.statusCode, res.body).toBe(204);
+    // This action opens parallel tasks for both teams, but only Design can read its note.
+    for (const [who, permitted] of [
+      ['ananya', true],
+      ['kabir', false],
+    ] as const) {
+      const pending = (await detail(who, advance)).tasks.filter((t) => t.actions.length);
+      expect(pending.length).toBeGreaterThan(0);
+      expect(
+        pending.every(
+          (t) => t.incomingComment === (permitted ? 'Design-only payment handoff' : null),
+        ),
+      ).toBe(true);
+    }
+    const proof = (await detail('pooja', advance)).documents.find(
+      (d) => d.kind === 'PAYMENT_PROOF',
+    )!;
+    const taggedEvent = (await timeline('ananya', advance)).find(
+      (e) => e.attachment?.fileName === 'payment-note.pdf',
+    )!;
+    const privateNote = taggedEvent.attachment!;
+    expect(JSON.stringify(taggedEvent)).not.toContain('receipt.pdf');
+    expect(
+      (await as.ananya!.get(`/v1/private-attachments/${privateNote.id}/file`)).statusCode,
+    ).toBe(200);
+    expect((await as.ananya!.get(`/v1/documents/${proof.id}/file`)).statusCode).toBe(404);
+    expect((await as.ananya!.get(`/v1/private-attachments/${proof.id}/file`)).statusCode).toBe(404);
     const hasProof = async (who: string) =>
       (await detail(who, advance)).documents.some((d) => d.kind === 'PAYMENT_PROOF');
     for (const who of ['pooja', 'tara', 'priya', 'arjun', 'meera', 'admin']) {
@@ -272,8 +345,8 @@ describe.skipIf(!TEST_DB_URL)('private messages, Phase 2 privacy, payment proof 
       name: 'Desiccant sachet',
       kind: 'PACKAGING',
       poDate: today,
-      dispatchDate: today,
-      deliverDate: today,
+      markDispatched: true,
+      markDelivered: true,
       challanNo: 'CH-1',
       lrDetails: 'LR-1',
     });
@@ -286,7 +359,7 @@ describe.skipIf(!TEST_DB_URL)('private messages, Phase 2 privacy, payment proof 
       .find((c: { status: string }) => c.status === 'DISPATCHED');
     const put = await as.kabir!.put(`/v1/components/${waiting.id}`, {
       ...waiting,
-      deliverDate: today,
+      markDelivered: true,
       comment: null,
     });
     expect(put.statusCode, put.body).toBe(204);
@@ -294,7 +367,7 @@ describe.skipIf(!TEST_DB_URL)('private messages, Phase 2 privacy, payment proof 
       (await detail('admin', delivery)).tasks.find((t) => t.stepKey === 'materials_delivered')!
         .status;
     expect(await gate()).toBe('OPEN');
-    // Only Materials attaches POs
+    // Only Materials and eligible Approver cover can attach POs
     const presign = async (who: string) => {
       const res = await as[who]!.post('/v1/uploads/presign', {
         fileName: 'po.pdf',
@@ -309,7 +382,7 @@ describe.skipIf(!TEST_DB_URL)('private messages, Phase 2 privacy, payment proof 
       return uploadId as string;
     };
     expect(
-      (await as.ravi!.post(`/v1/components/${late}/po`, { uploadId: await presign('ravi') }))
+      (await as.ananya!.post(`/v1/components/${late}/po`, { uploadId: await presign('ananya') }))
         .statusCode,
     ).toBe(403);
     const ok = await as.kabir!.post(`/v1/components/${late}/po`, {
@@ -356,6 +429,19 @@ describe.skipIf(!TEST_DB_URL)('private messages, Phase 2 privacy, payment proof 
       sql`select object_key from uploads where id = ${uploadId}`,
     );
     storage.upload(key.rows[0]!.object_key, pdf, PDF);
+    const duplicate = await as[writer]!.post(`/v1/tasks/${cbm.id}/actions`, {
+      action: 'SUBMIT',
+      uploads: [{ uploadId, kind: 'CBM' }],
+      privateTo: { attachmentUploadId: uploadId },
+    });
+    expect(duplicate.statusCode).toBe(400);
+    expect(duplicate.body).toContain('UPLOAD_REPEATED');
+    const missing = await as[writer]!.post(`/v1/tasks/${cbm.id}/actions`, {
+      action: 'SUBMIT',
+      privateTo: { attachmentUploadId: uploadId },
+    });
+    expect(missing.statusCode).toBe(400);
+    expect(missing.body).toContain('DOCUMENT_REQUIRED');
     const note = 'Carton count is a guess (private, D32)';
     const res = await as[writer]!.post(`/v1/tasks/${cbm.id}/actions`, {
       action: 'SUBMIT',
@@ -453,4 +539,155 @@ describe.skipIf(!TEST_DB_URL)('private messages, Phase 2 privacy, payment proof 
       expect(res.json().error, who).toBe('NOT_SHAREABLE');
     }
   });
+  it('Marketing posts an order update without changing the active Phase 2 work', async () => {
+    const id = await orderId('TPE/PI/26-27/0045');
+    const url = `/v1/orders/${id}/marketing-updates`;
+    const snapshot = async () =>
+      (
+        await db.execute(sql`select
+      (select jsonb_agg(t order by id) from tasks t where order_id=${id}) tasks,
+      (select jsonb_agg(h order by id) from holder_intervals h where order_id=${id}) holders,
+      (select jsonb_agg(v order by v.id) from approval_votes v join tasks t on t.id=v.task_id where t.order_id=${id}) votes`)
+      ).rows;
+    const before = await snapshot();
+    const beforeHistory = await timeline('rohan', id);
+    const comment = 'Buyer confirms the packing note';
+    const res = await as.rohan!.post(url, { comment });
+    expect(res.statusCode, res.body).toBe(204);
+    for (const who of ['rohan', 'mira', 'priya', 'lina'])
+      expect((await timeline(who, id))[0]?.comment, who).toBe(comment);
+    expect(await snapshot()).toEqual(before);
+    expect((await timeline('rohan', id)).slice(1)).toEqual(beforeHistory);
+    for (const who of ['mira', 'admin', 'priya', 'lina'])
+      expect((await as[who]!.post(url, { comment })).statusCode, who).toBe(403);
+    expect((await as.nisha!.post(url, { comment })).statusCode).toBe(404);
+    expect((await as.rohan!.post(url, { comment: '   ' })).statusCode).toBe(400);
+  });
+
+  it('Marketing update PDFs follow their message, not the rest of Phase 2', async () => {
+    const id = await orderId('TPE/PI/26-27/0045');
+    const url = `/v1/orders/${id}/marketing-updates`;
+    const upload = async (fileName: string, bytes: Buffer, contentType: string) => {
+      const { uploadId } = (
+        await as.rohan!.post('/v1/uploads/presign', { fileName, contentType, size: bytes.length })
+      ).json();
+      const { rows } = await db.execute<{ object_key: string }>(
+        sql`select object_key from uploads where id=${uploadId}`,
+      );
+      storage.upload(rows[0]!.object_key, bytes, contentType);
+      return uploadId as string;
+    };
+    const publicPdf = await upload('public-label.pdf', pdf, PDF);
+    expect(
+      (await as.rohan!.post(url, { comment: 'Public label', attachmentUploadId: publicPdf }))
+        .statusCode,
+    ).toBe(204);
+    const publicId = (await timeline('lina', id))[0]?.attachment?.id;
+    expect(publicId).toBeTruthy();
+    for (const who of ['lina', 'rohan', 'sara', 'priya'])
+      expect((await as[who]!.get(`/v1/private-attachments/${publicId}/file`)).statusCode, who).toBe(
+        200,
+      );
+    expect((await as.nisha!.get(`/v1/private-attachments/${publicId}/file`)).statusCode).toBe(404);
+    const comment = 'Restricted buyer instructions';
+    const attachmentUploadId = await upload('buyer-instructions.pdf', pdf, PDF);
+    const res = await as.rohan!.post(url, {
+      comment,
+      attachmentUploadId,
+      privateTo: { employeeIds: [ids.sara], teams: ['DESIGN'] },
+    });
+    expect(res.statusCode, res.body).toBe(204);
+    const [event] = await timeline('rohan', id);
+    expect(event?.attachment?.fileName).toBe('buyer-instructions.pdf');
+    const link = `/v1/private-attachments/${event!.attachment!.id}/file`;
+    for (const who of ['rohan', 'sara', 'ananya', 'priya', 'ravi', 'admin']) {
+      expect((await timeline(who, id))[0]?.comment, who).toBe(comment);
+      expect((await as[who]!.get(link)).statusCode, who).toBe(200);
+    }
+    for (const who of ['sara', 'ananya', 'priya'])
+      expect((await as[who]!.get('/v1/work')).body, who).toContain('buyer-instructions.pdf');
+    for (const who of ['lina', 'nisha']) {
+      for (const path of [
+        url.replace('marketing-updates', 'timeline'),
+        `/v1/orders/${id}`,
+        '/v1/work',
+      ]) {
+        const data = (await as[who]!.get(path)).body;
+        expect(data).not.toContain(comment);
+        expect(data).not.toContain('buyer-instructions.pdf');
+      }
+      expect((await as[who]!.get(link)).statusCode, who).toBe(404);
+    }
+    const wrong = await upload('image.jpg', Buffer.from([255, 216, 255, 0]), 'image/jpeg');
+    for (const privateTo of [undefined, {}])
+      expect(
+        (await as.rohan!.post(url, { comment, privateTo, attachmentUploadId: wrong })).statusCode,
+      ).toBe(400);
+    expect(
+      (
+        await as.rohan!.post(url, {
+          comment,
+          attachmentUploadId: await upload('fake.pdf', Buffer.from('not a PDF'), PDF),
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await as.rohan!.post(url, {
+          comment,
+          attachmentUploadId,
+          privateTo: { attachmentUploadId },
+        })
+      ).statusCode,
+    ).toBe(400);
+    // PI references are stable; the initial ORD number depends on the test DB sequence.
+    for (const ref of ['TPE/PI/26-27/0041', 'TPE/PI/26-27/0046'])
+      expect(
+        (await as.rohan!.post(`/v1/orders/${await orderId(ref)}/marketing-updates`, { comment }))
+          .statusCode,
+      ).toBe(409);
+  });
+
+  it.each(['closure', 'phase transition'] as const)(
+    'a concurrent %s prevents a stale Marketing post after the order lock is released',
+    async (change) => {
+      const id = await orderId(change === 'closure' ? 'THC/PI/26-27/0044' : 'THC/PI/26-27/0047');
+      // For the phase-transition fixture, leave one Phase 2 task open alongside the existing Phase 3 work.
+      const lastTask =
+        change === 'phase transition'
+          ? (
+              await db.execute<{ id: string }>(
+                sql`update tasks set status='OPEN' where id=(select id from tasks where order_id=${id} and phase=2 and status='DONE' order by opened_at desc limit 1) returning id`,
+              )
+            ).rows[0]!.id
+          : null;
+      expect((await detail('nisha', id)).canPostMarketingUpdate).toBe(true);
+      const comment = `Must not appear after ${change}`;
+      let pending: ReturnType<Client['post']> | undefined;
+      await db.transaction(async (tx) => {
+        const { rows } = await tx.execute<{ pid: number }>(
+          sql`select pg_backend_pid() as pid from orders where id=${id} for update`,
+        );
+        // An ordinary preflight sees ACTIVE until this transaction commits. The writer must wait.
+        if (lastTask) await tx.execute(sql`update tasks set status='DONE' where id=${lastTask}`);
+        else await tx.execute(sql`update orders set status='CANCELLED' where id=${id}`);
+        pending = as.nisha!.post(`/v1/orders/${id}/marketing-updates`, {
+          comment,
+          privateTo: { teams: ['DESIGN'] },
+        });
+        await vi.waitFor(
+          async () => {
+            const waits = await db.execute(
+              sql`select 1 from pg_stat_activity where ${rows[0]!.pid} = any(pg_blocking_pids(pid)) and datname=current_database() and query ilike '%for update%'`,
+            );
+            expect(waits.rows.length).toBeGreaterThan(0);
+          },
+          { timeout: 5000 },
+        );
+      });
+      expect((await pending!)?.statusCode).toBe(409);
+      expect((await timeline('admin', id)).some((e) => e.comment === comment)).toBe(false);
+      expect((await as.ananya!.get('/v1/work')).body).not.toContain(comment);
+    },
+  );
 });

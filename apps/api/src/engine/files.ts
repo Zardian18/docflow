@@ -39,10 +39,12 @@ export const UPLOAD_RECORD_HOURS = 24;
 export const MAX_PENDING_UPLOADS = 40;
 export const MAX_PENDING_UPLOAD_BYTES = 400 * 1024 * 1024;
 
-export interface PreparedFile {
+export interface PreparedFile<K extends string = DocKind> {
   uploadId: string;
+  documentName?: string;
+  setNumber?: number;
   uploadKey: string;
-  kind: DocKind;
+  kind: K;
   fileKey: string;
   fileName: string;
   fileMime: string;
@@ -55,14 +57,14 @@ export interface PreparedFile {
  * ever write to; every check runs on that copy (v1 Phase 7 finding 2). Runs before the
  * transaction. On any problem, the copies made so far are removed.
  */
-export async function prepareFiles(
+export async function prepareFiles<K extends string>(
   db: Db,
   storage: StorageService,
   userId: string,
   orderId: string,
-  wanted: Array<{ uploadId: string; kind: DocKind }>,
-): Promise<{ files: PreparedFile[]; discard: () => Promise<void> }> {
-  const files: PreparedFile[] = [];
+  wanted: Array<{ uploadId: string; kind: K }>,
+): Promise<{ files: PreparedFile<K>[]; discard: () => Promise<void> }> {
+  const files: PreparedFile<K>[] = [];
   const discard = async () => {
     await Promise.all(files.map((f) => storage.delete(f.fileKey).catch(() => undefined)));
   };
@@ -131,22 +133,7 @@ export async function prepareFiles(
   return { files, discard };
 }
 
-/** Inside the transaction: claims the uploads and records the documents. */
-export async function attachFiles(
-  tx: Tx,
-  files: PreparedFile[],
-  ctx: {
-    orderId: string;
-    taskId: string | null;
-    roundId: string | null;
-    userId: string;
-    /** A private action's audience (D29) */
-    audienceId?: string | null;
-    /** A component's PO (D29) */
-    componentId?: string | null;
-  },
-) {
-  if (files.length === 0) return [];
+export async function claimUploads(tx: Tx, files: { uploadId: string }[]) {
   const claimed = await tx
     .update(uploads)
     .set({ consumedAt: new Date() })
@@ -163,6 +150,25 @@ export async function attachFiles(
   if (claimed.length !== files.length) {
     throw conflict('UPLOAD_ALREADY_USED', 'A file was already attached. Upload it again.');
   }
+}
+
+/** Inside the transaction: claims the uploads and records the documents. */
+export async function attachFiles(
+  tx: Tx,
+  files: PreparedFile[],
+  ctx: {
+    orderId: string;
+    taskId: string | null;
+    roundId: string | null;
+    userId: string;
+    /** A private action's audience (D29) */
+    audienceId?: string | null;
+    /** A component's PO (D29) */
+    componentId?: string | null;
+  },
+) {
+  if (files.length === 0) return [];
+  await claimUploads(tx, files);
   return tx
     .insert(documents)
     .values(
@@ -173,6 +179,8 @@ export async function attachFiles(
         audienceId: ctx.audienceId ?? null,
         componentId: ctx.componentId ?? null,
         kind: f.kind,
+        documentName: f.documentName,
+        setNumber: f.setNumber,
         fileKey: f.fileKey,
         fileName: f.fileName,
         fileMime: f.fileMime,
@@ -181,10 +189,16 @@ export async function attachFiles(
         uploadedBy: ctx.userId,
       })),
     )
-    .returning({ id: documents.id, kind: documents.kind, fileName: documents.fileName });
+    .returning({
+      id: documents.id,
+      kind: documents.kind,
+      fileName: documents.fileName,
+      documentName: documents.documentName,
+      setNumber: documents.setNumber,
+    });
 }
 
 /** After commit: the browser-writable upload objects have done their job. */
-export async function removeUploadObjects(storage: StorageService, files: PreparedFile[]) {
+export async function removeUploadObjects(storage: StorageService, files: PreparedFile<string>[]) {
   await Promise.all(files.map((f) => storage.delete(f.uploadKey).catch(() => undefined)));
 }

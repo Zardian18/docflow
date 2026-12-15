@@ -1,5 +1,6 @@
 import {
   CancelOrderRequest,
+  MarketingUpdate,
   ComponentChange,
   ComponentInput,
   ComponentTables,
@@ -7,6 +8,7 @@ import {
   IdParam,
   OrderCreate,
   OrderDetail,
+  ProductionDetail,
   OrderEvent,
   OrderListQuery,
   OrderSlotUpdate,
@@ -30,7 +32,14 @@ import { z } from 'zod';
 import type { AuthUser } from '../auth/sessions.js';
 import type { Db } from '../db/client.js';
 import {
+  audiences,
+  marketingUpdateFiles,
+  orderEvents,
   buyers,
+  privateAttachments,
+  productionBatches,
+  orderProducts,
+  channelRounds,
   componentChanges,
   documents,
   employees,
@@ -41,14 +50,18 @@ import {
 } from '../db/schema.js';
 import { canSeeComponents, seesPrivatePhaseByRole } from '../engine/access.js';
 import { sinceClock } from '../engine/clock.js';
+import { phase3Trackers } from '../engine/phase3-tracker.js';
+import { finalCbmId } from '../engine/final-cbm.js';
 import {
   addComponent,
   deleteComponent,
   updateComponent,
+  updateRevision,
   uploadComponentPo,
 } from '../engine/components.js';
 import {
   act,
+  postMarketingUpdate,
   cancelOrder,
   createOrder,
   renameOrder,
@@ -63,7 +76,8 @@ import {
   privacyFor,
   visibleCtx,
 } from '../engine/views.js';
-import { markNoticeRead, myWork } from '../engine/work.js';
+import { dismissReminder, markNoticeRead, myWork } from '../engine/work.js';
+import { artworkRoutes } from './artwork.js';
 import { notFound } from '../errors.js';
 import { currentUser, requireUser } from '../plugins/auth.js';
 import type { StorageService } from '../storage/storage.js';
@@ -178,6 +192,10 @@ async function listOrders(db: Db, user: AuthUser, query: z.output<typeof OrderLi
           ),
         )
     : [];
+  const trackers = await phase3Trackers(
+    db,
+    rows.map((r) => r.id),
+  );
   return {
     items: rows.map((r) => {
       const template = findTemplate(r.templateKey, r.templateVersion);
@@ -200,6 +218,7 @@ async function listOrders(db: Db, user: AuthUser, query: z.output<typeof OrderLi
         phase: Number(r.phase),
         current,
         trackerA: sinceClock(r.productionStartedAt, r.closedAt ?? undefined),
+        phase3Tracker: trackers.get(r.id) ?? null,
         trackerB: sinceClock(r.chainStartedAt, r.closedAt ?? undefined),
         createdAt: r.createdAt.toISOString(),
         updatedAt: r.updatedAt.toISOString(),
@@ -216,6 +235,7 @@ export const orderRoutes: FastifyPluginAsyncZod<RouteDeps & { storage: StorageSe
   { db, storage, limits },
 ) => {
   app.addHook('onRequest', requireUser);
+  await app.register(artworkRoutes, { db, storage, limits });
 
   app.post(
     '/v1/orders',
@@ -246,6 +266,18 @@ export const orderRoutes: FastifyPluginAsyncZod<RouteDeps & { storage: StorageSe
     '/v1/orders/:id/timeline',
     { schema: { params: IdParam, response: { 200: OrderEvent.array() } } },
     async (request) => orderTimeline(db, currentUser(request), request.params.id),
+  );
+
+  app.post(
+    '/v1/orders/:id/marketing-updates',
+    {
+      config: perUserLimit(limits.userActionsPerMinute),
+      schema: { params: IdParam, body: MarketingUpdate },
+    },
+    async (request, reply) => {
+      await postMarketingUpdate(db, storage, currentUser(request), request.params.id, request.body);
+      return reply.code(204).send();
+    },
   );
 
   app.post(
@@ -313,6 +345,44 @@ export const orderRoutes: FastifyPluginAsyncZod<RouteDeps & { storage: StorageSe
     },
   );
 
+  // Only published batches exist; delivery and an empty work queue never remove them.
+  app.get(
+    '/v1/production-details',
+    { schema: { response: { 200: z.array(ProductionDetail) } } },
+    async (request) => {
+      const user = currentUser(request);
+      const logistics = user.teams.includes('LOGISTICS');
+      const b = productionBatches;
+      return db
+        .select({
+          orderId: orders.id,
+          orderRef: orders.ref,
+          productName: orderProducts.name,
+          productId: b.productId,
+          batchNo: b.batchNo,
+          manufacturer: b.manufacturer,
+          expiry: b.expiry,
+          packedKg: b.packedKg,
+          quantity: b.quantity,
+          unit: b.unit,
+          coaText: b.coaText,
+          documentId: b.documentId,
+          fileName: documents.fileName,
+          fileMime: documents.fileMime,
+        })
+        .from(b)
+        .innerJoin(documents, eq(documents.id, b.documentId))
+        .innerJoin(orderProducts, eq(orderProducts.id, b.productId))
+        .innerJoin(orders, eq(orders.id, orderProducts.orderId))
+        .where(
+          logistics
+            ? undefined
+            : sql`exists(select 1 from ${orderSlotPeople} s where s.order_id=${orders.id} and s.slot='MARKETING' and s.employee_id=${user.id})`,
+        )
+        .orderBy(desc(orders.createdAt), asc(orderProducts.position), asc(b.batchNo));
+    },
+  );
+
   // A short-lived link to one document, only for people allowed that document kind
   app.get(
     '/v1/documents/:id/file',
@@ -329,13 +399,62 @@ export const orderRoutes: FastifyPluginAsyncZod<RouteDeps & { storage: StorageSe
       if (!doc) throw notFound('Document');
       const ctx = await visibleCtx(db, user, doc.orderId);
       // Kind, private audience and hidden phase, as everywhere else (D29)
-      if (!(await privacyFor(db, user, ctx)).seesDoc(doc)) throw notFound('Document');
+      if (
+        !(await privacyFor(db, user, ctx)).seesDoc(doc) &&
+        !(doc.kind === 'CBM' && doc.id === (await finalCbmId(db, ctx)))
+      )
+        throw notFound('Document');
       const inline = request.query.mode === 'view' && viewableInline(doc.fileMime);
       const link = await storage.presignGet(doc.fileKey, {
         fileName: doc.fileName,
         expiresInSeconds: FILE_LINK_SECONDS,
         disposition: inline ? 'inline' : 'attachment',
         contentType: doc.fileMime,
+      });
+      return { url: link.url, expiresAt: link.expiresAt.toISOString() };
+    },
+  );
+
+  // A message attachment never resolves through the workflow-document endpoint (or vice versa).
+  app.get(
+    '/v1/private-attachments/:id/file',
+    {
+      schema: {
+        params: IdParam,
+        response: { 200: z.object({ url: z.url(), expiresAt: z.iso.datetime({ offset: true }) }) },
+      },
+    },
+    async (request) => {
+      const user = currentUser(request);
+      const [privateRow] = await db
+        .select({ file: privateAttachments, orderId: audiences.orderId })
+        .from(privateAttachments)
+        .innerJoin(audiences, eq(audiences.id, privateAttachments.audienceId))
+        .where(eq(privateAttachments.audienceId, request.params.id));
+      const row = privateRow
+        ? { ...privateRow, taskId: privateRow.file.taskId, audienceId: privateRow.file.audienceId }
+        : (
+            await db
+              .select({
+                file: marketingUpdateFiles,
+                orderId: orderEvents.orderId,
+                taskId: orderEvents.taskId,
+                audienceId: orderEvents.audienceId,
+              })
+              .from(marketingUpdateFiles)
+              .innerJoin(orderEvents, eq(orderEvents.id, marketingUpdateFiles.eventId))
+              .where(eq(marketingUpdateFiles.eventId, request.params.id))
+          )[0];
+      if (!row) throw notFound('Attachment');
+      const { file, orderId } = row;
+      const ctx = await visibleCtx(db, user, orderId);
+      if (!(await privacyFor(db, user, ctx)).seesPart(row.taskId, row.audienceId))
+        throw notFound('Attachment');
+      const link = await storage.presignGet(file.fileKey, {
+        fileName: file.fileName,
+        expiresInSeconds: FILE_LINK_SECONDS,
+        disposition: 'attachment',
+        contentType: file.fileMime,
       });
       return { url: link.url, expiresAt: link.expiresAt.toISOString() };
     },
@@ -375,6 +494,21 @@ export const orderRoutes: FastifyPluginAsyncZod<RouteDeps & { storage: StorageSe
     { schema: { params: IdParam, body: ComponentInput } },
     async (request, reply) => {
       await updateComponent(db, currentUser(request), request.params.id, request.body);
+      return reply.code(204).send();
+    },
+  );
+
+  app.put(
+    '/v1/components/:id/revisions/:roundId',
+    { schema: { params: z.object({ id: z.uuid(), roundId: z.uuid() }), body: ComponentInput } },
+    async (request, reply) => {
+      await updateRevision(
+        db,
+        currentUser(request),
+        request.params.id,
+        request.params.roundId,
+        request.body,
+      );
       return reply.code(204).send();
     },
   );
@@ -420,6 +554,7 @@ export const orderRoutes: FastifyPluginAsyncZod<RouteDeps & { storage: StorageSe
       const changes = await db
         .select({
           id: componentChanges.id,
+          revisionRoundId: componentChanges.revisionRoundId,
           field: componentChanges.field,
           oldValue: componentChanges.oldValue,
           newValue: componentChanges.newValue,
@@ -431,7 +566,25 @@ export const orderRoutes: FastifyPluginAsyncZod<RouteDeps & { storage: StorageSe
         .innerJoin(employees, eq(employees.id, componentChanges.actorId))
         .where(eq(componentChanges.componentId, request.params.id))
         .orderBy(desc(componentChanges.createdAt));
-      return changes.map((c) => ({ ...c, at: c.at.toISOString() }));
+      if (!changes.some((c) => c.revisionRoundId))
+        return changes.map((c) => ({ ...c, at: c.at.toISOString() }));
+      const qa = ctx.tasks.find((t) => t.stepKey === ctx.template.componentReview);
+      const [privacy, rounds] = await Promise.all([
+        privacyFor(db, user, ctx),
+        qa
+          ? db
+              .select({ id: channelRounds.id, audienceId: channelRounds.verdictAudienceId })
+              .from(channelRounds)
+              .where(eq(channelRounds.taskId, qa.id))
+              .orderBy(asc(channelRounds.round))
+          : [],
+      ]);
+      const visible = new Set(
+        rounds.filter((_, i) => i > 0 && privacy.sees(rounds[i - 1]!.audienceId)).map((r) => r.id),
+      );
+      return changes
+        .filter((c) => !c.revisionRoundId || visible.has(c.revisionRoundId))
+        .map((c) => ({ ...c, at: c.at.toISOString() }));
     },
   );
 
@@ -467,6 +620,16 @@ export const orderRoutes: FastifyPluginAsyncZod<RouteDeps & { storage: StorageSe
         )
         .orderBy(asc(sql`lower(${employees.name})`))
         .limit(20);
+    },
+  );
+
+  app.post(
+    '/v1/work/reminders/:id/dismiss',
+    { schema: { params: IdParam } },
+    async (request, reply) => {
+      if (!(await dismissReminder(db, currentUser(request), request.params.id)))
+        throw notFound('Reminder');
+      return reply.code(204).send();
     },
   );
 

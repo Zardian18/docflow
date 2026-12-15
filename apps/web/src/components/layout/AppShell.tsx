@@ -1,12 +1,19 @@
 import type { Me } from '@docflow/shared';
 import { useMutation } from '@tanstack/react-query';
-import { ChevronsUpDown, KeyRound, LogOut, Menu } from 'lucide-react';
+import { ChevronsUpDown, KeyRound, LogOut, Menu, Smartphone } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { Logo } from '@/components/Logo';
 import { UserAvatar } from '@/components/UserAvatar';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -18,7 +25,8 @@ import {
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { api, errorMessage } from '@/lib/api';
 import { useSignOutLocally } from '@/lib/auth';
-import { describeMe } from '@/lib/people';
+import { describeMe, hasWork } from '@/lib/people';
+import { WorkSound } from '@/components/WorkSound';
 import { cn } from '@/lib/utils';
 import { navFor } from './nav';
 
@@ -57,6 +65,7 @@ function NavLinks({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
 }
 
 function UserMenu({ me }: { me: Me }) {
+  const [installHelp, setInstallHelp] = useState(false);
   const navigate = useNavigate();
   const signOutLocally = useSignOutLocally();
   const logout = useMutation({
@@ -69,41 +78,67 @@ function UserMenu({ me }: { me: Me }) {
   });
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          className="bg-muted/70 hover:bg-muted flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors"
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            className="bg-muted/70 hover:bg-muted flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors"
+          >
+            <UserAvatar name={me.name} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] font-semibold">{me.name}</span>
+              <span className="text-muted-foreground block truncate text-xs">{describeMe(me)}</span>
+            </span>
+            <ChevronsUpDown className="text-muted-foreground size-4 shrink-0" aria-hidden />
+            <span className="sr-only">Account menu</span>
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          side="top"
+          align="start"
+          className="w-(--radix-dropdown-menu-trigger-width) min-w-56"
         >
-          <UserAvatar name={me.name} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13px] font-semibold">{me.name}</span>
-            <span className="text-muted-foreground block truncate text-xs">{describeMe(me)}</span>
-          </span>
-          <ChevronsUpDown className="text-muted-foreground size-4 shrink-0" aria-hidden />
-          <span className="sr-only">Account menu</span>
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        side="top"
-        align="start"
-        className="w-(--radix-dropdown-menu-trigger-width) min-w-56"
-      >
-        <DropdownMenuLabel className="font-normal">
-          <span className="block text-sm font-medium">{me.name}</span>
-          <span className="text-muted-foreground block truncate text-xs">{me.email}</span>
-        </DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => navigate('/account/password')}>
-          <KeyRound aria-hidden />
-          Change password
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => logout.mutate()} disabled={logout.isPending}>
-          <LogOut aria-hidden />
-          Sign out
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+          <DropdownMenuLabel className="font-normal">
+            <span className="block text-sm font-medium">{me.name}</span>
+            <span className="text-muted-foreground block truncate text-xs">{me.email}</span>
+          </DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => setInstallHelp(true)}>
+            <Smartphone aria-hidden /> Install DocFlow
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => navigate('/account/password')}>
+            <KeyRound aria-hidden />
+            Change password
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => logout.mutate()} disabled={logout.isPending}>
+            <LogOut aria-hidden />
+            Sign out
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Dialog open={installHelp} onOpenChange={setInstallHelp}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Install DocFlow</DialogTitle>
+            <DialogDescription>
+              Add DocFlow to your phone’s home screen. You’ll still need an internet connection.
+            </DialogDescription>
+          </DialogHeader>
+          <p className="text-sm">
+            <strong>Android · Chrome</strong>
+            <br />
+            Open Chrome’s menu. Choose Install and create shortcut (or Add to Home screen), then
+            Install.
+          </p>
+          <p className="text-sm">
+            <strong>iPhone · Safari</strong>
+            <br />
+            Tap Share, then Add to Home Screen. Turn on Open as Web App and tap Add.
+          </p>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
@@ -170,6 +205,7 @@ export function AppShell({ me }: { me: Me }) {
       </Sheet>
 
       <main id="main" className="min-w-0 lg:pl-60">
+        {hasWork(me) && <WorkSound key={me.id} account={me.id} />}
         <Outlet />
       </main>
     </div>

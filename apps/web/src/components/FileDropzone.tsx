@@ -1,6 +1,6 @@
 import { MAX_UPLOAD_BYTES, mimeForFileName } from '@docflow/shared';
 import { CheckCircle2, FileText, RotateCcw, UploadCloud, X } from 'lucide-react';
-import { useRef, useState, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { api, errorMessage, uploadToStorage } from '@/lib/api';
 import { formatFileSize } from '@/lib/format';
@@ -31,23 +31,30 @@ export function FileDropzone({
   onChange,
   label = 'Drop a document here, or click to browse',
   compact = false,
+  pdfOnly = false,
 }: {
   state: UploadState;
   onChange: (s: UploadState) => void;
   label?: string;
   compact?: boolean;
+  pdfOnly?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const [dragging, setDragging] = useState(false);
 
+  useEffect(() => () => abortRef.current?.abort(), []);
+
   async function start(file: File) {
-    const problem = problemWith(file);
+    abortRef.current?.abort();
+    const problem =
+      pdfOnly && mimeForFileName(file.name) !== 'application/pdf'
+        ? 'Choose a PDF file.'
+        : problemWith(file);
     if (problem) {
       onChange({ kind: 'error', file: null, message: problem });
       return;
     }
-    abortRef.current?.abort();
     const abort = new AbortController();
     abortRef.current = abort;
     onChange({ kind: 'uploading', file, progress: 0 });
@@ -60,12 +67,14 @@ export function FileDropzone({
       await uploadToStorage(
         file,
         target,
-        (progress) => onChange({ kind: 'uploading', file, progress }),
+        (progress) => {
+          if (!abort.signal.aborted) onChange({ kind: 'uploading', file, progress });
+        },
         abort.signal,
       );
-      onChange({ kind: 'done', file, uploadId: target.uploadId });
+      if (!abort.signal.aborted) onChange({ kind: 'done', file, uploadId: target.uploadId });
     } catch (err) {
-      if ((err as Error).name === 'AbortError') return;
+      if (abort.signal.aborted || (err as Error).name === 'AbortError') return;
       onChange({ kind: 'error', file, message: errorMessage(err) });
     }
   }
@@ -86,7 +95,7 @@ export function FileDropzone({
     <input
       ref={inputRef}
       type="file"
-      accept=".pdf,.docx,.xlsx,.jpg,.jpeg,.png"
+      accept={pdfOnly ? '.pdf' : '.pdf,.docx,.xlsx,.jpg,.jpeg,.png'}
       className="sr-only"
       tabIndex={-1}
       aria-hidden
@@ -181,7 +190,7 @@ export function FileDropzone({
         <UploadCloud className="text-muted-foreground mb-1 size-6" aria-hidden />
         <span className="text-sm font-medium">{label}</span>
         <span className="text-muted-foreground text-xs">
-          PDF, Word, Excel, JPG or PNG up to 20 MB
+          {pdfOnly ? 'PDF up to 20 MB' : 'PDF, Word, Excel, JPG or PNG up to 20 MB'}
         </span>
       </button>
       {state.kind === 'error' && (

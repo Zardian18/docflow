@@ -1,0 +1,346 @@
+import type { OrderDetail } from '@docflow/shared';
+import { sql } from 'drizzle-orm';
+import { MemoryStorage } from './storage/memory.js';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Client, createEmployee, resetDb, setupTestDb, TEST_DB_URL, testApp } from './test-db.js';
+
+const people = {
+  admin: 'ADMIN',
+  other: 'CREATOR',
+  design: 'DESIGN',
+  regulation: 'REGULATION',
+  marketing: 'MARKETING',
+  creator: 'CREATOR',
+  approver: 'APPROVER',
+  formerHead: 'HEAD_APPROVER',
+} as const;
+
+describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
+  let setup: Awaited<ReturnType<typeof setupTestDb>>;
+  let app: Awaited<ReturnType<typeof testApp>>;
+  const clients = {} as Record<keyof typeof people, Client>;
+  let buyerId: string;
+  const storage = new MemoryStorage();
+
+  beforeAll(async () => {
+    setup = await setupTestDb();
+    await resetDb(setup.db);
+    app = await testApp(setup.db, {}, storage);
+    const ids = {} as Record<keyof typeof people, string>;
+    for (const key of Object.keys(people) as (keyof typeof people)[]) {
+      const email = `${key.toLowerCase()}@cover.test`;
+      ids[key] = await createEmployee(setup.db, {
+        name: key,
+        email,
+        ...(key === 'design' || key === 'regulation'
+          ? { teams: [key === 'design' ? 'DESIGN' : 'REGULATION'] }
+          : { capabilities: [people[key] as 'CREATOR'] }),
+      });
+      clients[key] = await new Client(app).login(email);
+    }
+    const buyer = await clients.admin.post('/v1/buyers', {
+      name: 'Cover buyer',
+      code: 'COV',
+      slots: [
+        { slot: 'MARKETING', employeeIds: [ids.marketing] },
+        { slot: 'CREATOR', employeeIds: [ids.creator] },
+        { slot: 'PI_APPROVER', employeeIds: [ids.approver] },
+        { slot: 'PI_HEAD', employeeIds: [ids.formerHead] },
+        { slot: 'PAY_APPROVER', employeeIds: [ids.approver] },
+        { slot: 'PAY_HEAD', employeeIds: [ids.formerHead] },
+      ],
+    });
+    expect(buyer.statusCode, buyer.body).toBe(201);
+    buyerId = buyer.json().id;
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    await setup?.pool.end();
+  });
+
+  async function createOrder() {
+    const res = await clients.marketing.post('/v1/orders', { buyerId });
+    expect(res.statusCode, res.body).toBe(201);
+    return res.json().id as string;
+  }
+  const detail = async (who: keyof typeof people, id: string) =>
+    (await clients[who].get(`/v1/orders/${id}`)).json<OrderDetail>();
+  const cbmFor = async (who: keyof typeof people, id: string) =>
+    (await detail(who, id)).tasks.find((t) => t.stepKey === 'cbm')!;
+  async function upload(who: keyof typeof people) {
+    const contentType = 'application/pdf';
+    const body = Buffer.from('%PDF-1.7\noperational-cover');
+    const response = await clients[who].post('/v1/uploads/presign', {
+      fileName: 'cbm.pdf',
+      contentType,
+      size: body.length,
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const { uploadId } = response.json();
+    const {
+      rows: [file],
+    } = await setup.db.execute<{ object_key: string }>(
+      sql`select object_key from uploads where id=${uploadId}`,
+    );
+    storage.upload(file!.object_key, body, contentType);
+    return { uploadId, kind: 'CBM' };
+  }
+
+  it('rejects a stale preparation form after Marketing returns CBM and refuses invalid submissions atomically', async () => {
+    const id = await createOrder(),
+      url = `/v1/orders/${id}/artwork`;
+    const task = await cbmFor('creator', id);
+    const action = `/v1/tasks/${task.id}/actions`;
+    expect(
+      (
+        await clients.creator.post(action, {
+          action: 'SUBMIT',
+          uploads: [await upload('creator'), await upload('creator')],
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (await clients.creator.post(action, { action: 'SUBMIT', uploads: [await upload('creator')] }))
+        .statusCode,
+    ).toBe(204);
+    expect(
+      (await clients.marketing.post(action, { action: 'RETURN', comment: 'Revise CBM' }))
+        .statusCode,
+    ).toBe(204);
+    const req = { productName: 'Draft', brief: 'Confidential', preparation: task.waitingSince };
+    expect((await clients.creator.post(url, req)).statusCode).toBe(409);
+    const current = await cbmFor('creator', id);
+    const created = await clients.creator.post(url, { ...req, preparation: current.waitingSince });
+    expect(created.statusCode).toBe(201);
+    const submit = `${url}/${created.json().id}/actions`;
+    const pdf = await upload('design');
+    for (const files of [
+      [],
+      [{ uploadId: pdf.uploadId, documentName: ' ' }],
+      [{ uploadId: (await upload('creator')).uploadId, documentName: 'Wrong uploader' }],
+    ])
+      expect(
+        (await clients.design.post(submit, { action: 'SUBMIT', revision: 1, files })).statusCode,
+      ).toBe(400);
+    expect((await clients.creator.get(url)).json()[0].revision).toBe(1);
+    const body = {
+      action: 'SUBMIT',
+      revision: 1,
+      files: [{ uploadId: pdf.uploadId, documentName: 'Verified label' }],
+    };
+    const statuses = await Promise.all([
+      clients.design.post(submit, body),
+      clients.design.post(submit, body),
+    ]);
+    expect(statuses.map((r) => r.statusCode).sort()).toEqual([204, 409]);
+  });
+  it('rejects non-PDF and mismatched bytes; v8 orders cannot acquire artwork', async () => {
+    const id = await createOrder(),
+      url = `/v1/orders/${id}/artwork`;
+    const req = {
+      preparation: (await cbmFor('creator', id)).waitingSince,
+      productName: 'Bottle',
+      brief: 'New brand',
+    };
+    const r = await clients.creator.post(url, req);
+    expect(r.statusCode).toBe(201);
+    for (const [fileName, contentType, bytes] of [
+      ['image.png', 'image/png', Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])],
+      ['fake.pdf', 'application/pdf', Buffer.from('not a document')],
+    ] as const) {
+      const ticket = await clients.design.post('/v1/uploads/presign', {
+        fileName,
+        contentType,
+        size: bytes.length,
+      });
+      expect(ticket.statusCode).toBe(200);
+      const { uploadId } = ticket.json();
+      const {
+        rows: [f],
+      } = await setup.db.execute<{ object_key: string }>(
+        sql`select object_key from uploads where id=${uploadId}`,
+      );
+      storage.upload(f!.object_key, bytes, contentType);
+      expect(
+        (
+          await clients.design.post(`${url}/${r.json().id}/actions`, {
+            action: 'SUBMIT',
+            revision: 1,
+            files: [{ uploadId, documentName: 'Draft' }],
+          })
+        ).statusCode,
+      ).toBe(400);
+    }
+    const legacy = await createOrder();
+    await setup.db.execute(sql`update orders set template_version=8 where id=${legacy}`);
+    expect(
+      (
+        await clients.creator.post(`/v1/orders/${legacy}/artwork`, {
+          ...req,
+          preparation: (await cbmFor('creator', legacy)).waitingSince,
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await clients.creator.post(`/v1/tasks/${(await cbmFor('creator', legacy)).id}/actions`, {
+          action: 'SUBMIT',
+          uploads: [await upload('creator')],
+        })
+      ).statusCode,
+    ).toBe(204);
+  });
+  it('keeps regulation out until a submitted set and separates optional operational cover from oversight', async () => {
+    const id = await createOrder(),
+      url = `/v1/orders/${id}/artwork`;
+    const r = (
+      await clients.creator.post(url, {
+        preparation: (await cbmFor('creator', id)).waitingSince,
+        productName: 'Pre-release sample',
+        brief: 'unreleased',
+      })
+    ).json();
+    expect((await clients.regulation.get(url)).statusCode).toBe(404);
+    const action = `${url}/${r.id}/actions`;
+    const approver = (await clients.approver.get(url)).json()[0];
+    expect(approver.actions).toEqual([]);
+    expect(approver.coverActions).toContain('ASK');
+    expect(
+      (await clients.approver.post(action, { action: 'ASK', revision: 1, comment: 'Clarify' }))
+        .statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await clients.approver.post(action, {
+          action: 'ASK',
+          revision: 1,
+          coverToken: approver.coverToken,
+          comment: 'Clarify',
+        })
+      ).statusCode,
+    ).toBe(204);
+    const event = (await clients.creator.get(`${url}`)).json()[0].history.at(-1);
+    expect(event.actor).toBe('approver');
+    expect(event.details.action).toBe('ASK');
+  });
+  it('lists only the current artwork assignment and races creation against CBM handoff', async () => {
+    const id = await createOrder();
+    const url = `/v1/orders/${id}/artwork`;
+    const task = await cbmFor('creator', id);
+    const input = { action: 'SUBMIT', uploads: [await upload('creator')] };
+    const [created, sent] = await Promise.all([
+      clients.creator.post(url, {
+        preparation: task.waitingSince,
+        productName: 'Race bottle',
+        brief: 'Secret ink',
+      }),
+      clients.creator.post(`/v1/tasks/${task.id}/actions`, input),
+    ]);
+    expect([
+      [201, 409],
+      [409, 204],
+    ]).toContainEqual([created.statusCode, sent.statusCode]);
+    const next = await createOrder();
+    await clients.creator.post(`/v1/orders/${next}/artwork`, {
+      preparation: (await cbmFor('creator', next)).waitingSince,
+      productName: 'Dashboard bottle',
+      brief: 'Task only',
+    });
+    const queue = '/v1/artwork-work';
+    const view = await clients.design.get(queue);
+    expect(view.statusCode, view.body).toBe(200);
+    expect(view.body).toContain(next);
+    for (const role of ['admin', 'marketing', 'other', 'regulation'] as const)
+      expect((await clients[role].get(queue)).body).not.toContain(next);
+    expect((await clients.design.get(`/v1/orders/${next}`)).statusCode).toBe(404);
+  });
+  it('routes clarification and two independent revisions, and rejects stale reviews', async () => {
+    const id = await createOrder();
+    const url = `/v1/orders/${id}/artwork`;
+    const request = async (productName: string) =>
+      (
+        await clients.creator.post(url, {
+          preparation: (await cbmFor('creator', id)).waitingSince,
+          productName,
+          brief: 'Make a label',
+        })
+      ).json().id as string;
+    const a = await request('Bottle'),
+      b = await request('Carton');
+    const step = async (
+      who: keyof typeof people,
+      rid: string,
+      revision: number,
+      action: string,
+      extra: Record<string, unknown> = {},
+      code = 204,
+    ) => {
+      const r = await clients[who].post(`${url}/${rid}/actions`, { revision, action, ...extra });
+      expect(r.statusCode, r.body).toBe(code);
+    };
+    const file = async (documentName: string) => ({
+      uploadId: (await upload('design')).uploadId,
+      documentName,
+    });
+    await step('design', a, 1, 'ASK', { comment: 'Which color?' });
+    await step('creator', a, 2, 'ANSWER', { comment: 'Blue' });
+    await step('design', a, 3, 'SUBMIT', { files: [await file('Front'), await file('Back')] });
+    await step('regulation', a, 4, 'RETURN', { comment: 'Missing warning' });
+    await step('design', a, 5, 'SUBMIT', { files: [await file('Corrected label')] });
+    await step('regulation', a, 4, 'APPROVE', {}, 409);
+    await step('regulation', a, 6, 'APPROVE');
+    await step('creator', a, 7, 'RETURN', { comment: 'Larger type' });
+    await step('design', a, 8, 'SUBMIT', { files: [await file('Large label')] });
+    await step('regulation', a, 9, 'APPROVE');
+    await step('creator', a, 10, 'ACCEPT');
+    const task = await cbmFor('creator', id);
+    const submit = async () =>
+      clients.creator.post(`/v1/tasks/${task.id}/actions`, {
+        action: 'SUBMIT',
+        uploads: [await upload('creator')],
+      });
+    expect((await submit()).statusCode).toBe(409);
+    await step('design', b, 1, 'SUBMIT', { files: [await file('Carton')] });
+    await step('regulation', b, 2, 'APPROVE');
+    await step('creator', b, 3, 'ACCEPT');
+    const rows = (await clients.creator.get(url)).json();
+    expect(
+      rows
+        .find((r: { id: string }) => r.id === a)
+        .files.map((f: { version: number }) => f.version)
+        .sort(),
+    ).toEqual([1, 1, 2, 3]);
+    const fileId = rows.find((r: { id: string }) => r.id === a).files[0].id;
+    const fileUrl = `${url}/${a}/files/${fileId}`;
+    expect((await clients.approver.get(fileUrl)).statusCode).toBe(200);
+    for (const who of ['admin', 'marketing', 'other'] as const)
+      expect((await clients[who].get(fileUrl)).statusCode).toBe(404);
+    expect((await clients.creator.get(`${url}/${b}/files/${fileId}`)).statusCode).toBe(404);
+    expect((await submit()).statusCode).toBe(204);
+  });
+  it('blocks CBM submission for an explicit request without granting early order access', async () => {
+    const id = await createOrder();
+    const url = `/v1/orders/${id}/artwork`;
+    const create = await clients.creator.post(url, {
+      preparation: (await cbmFor('creator', id)).waitingSince,
+      productName: 'New bottle',
+      brief: 'Blue glass',
+    });
+    expect(create.statusCode, create.body).toBe(201);
+    for (const role of ['admin', 'marketing', 'other'] as const) {
+      expect((await clients[role].get(url)).statusCode).toBe(404);
+      expect((await clients[role].get(`/v1/orders/${id}/timeline`)).body).not.toContain(
+        'Blue glass',
+      );
+    }
+    expect((await clients.design.get(`/v1/orders/${id}`)).statusCode).toBe(404);
+    expect((await clients.approver.get(url)).body).toContain('Blue glass');
+    const task = await cbmFor('creator', id);
+    const response = await clients.creator.post(`/v1/tasks/${task.id}/actions`, {
+      action: 'SUBMIT',
+      uploads: [await upload('creator')],
+    });
+    expect(response.statusCode, response.body).toBe(409);
+  });
+});

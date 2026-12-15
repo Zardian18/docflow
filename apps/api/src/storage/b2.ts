@@ -54,17 +54,27 @@ export function createB2Storage(config: B2Config): StorageService {
       };
     },
 
-    async presignGet(key, { fileName, expiresInSeconds, disposition, contentType }) {
+    async presignGet(key, { fileName, expiresInSeconds, disposition, contentType, ifNoneMatch }) {
       const url = await getSignedUrl(
         s3,
         new GetObjectCommand({
           Bucket,
           Key: key,
+          IfNoneMatch: ifNoneMatch,
+          ...(ifNoneMatch ? { ResponseCacheControl: 'private, no-store' } : {}),
           ResponseContentDisposition: contentDisposition(fileName, disposition),
           ...(contentType ? { ResponseContentType: contentType } : {}),
         }),
-        { expiresIn: expiresInSeconds },
+        {
+          expiresIn: expiresInSeconds,
+          signableHeaders: ifNoneMatch ? new Set(['if-none-match']) : undefined,
+        },
       );
+      if (
+        ifNoneMatch &&
+        !new URL(url).searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-none-match')
+      )
+        throw new Error('Artwork signature is missing its required header');
       return { url, expiresAt: new Date(Date.now() + expiresInSeconds * 1000) };
     },
 

@@ -6,6 +6,7 @@ import {
   paginated,
   SLOT_INFO,
   SLOTS,
+  CURRENT_TEMPLATE,
   type Gate,
   type Slot,
   type SlotAssignment,
@@ -54,7 +55,7 @@ export async function slotsFor(db: DbOrTx, buyerIds: string[]) {
   for (const id of buyerIds) {
     result.set(
       id,
-      SLOTS.map((slot) => ({
+      SLOTS.filter((s) => !CURRENT_TEMPLATE.retiredSlots?.includes(s)).map((slot) => ({
         slot,
         people: people
           .filter((p) => p.buyerId === id && p.slot === slot)

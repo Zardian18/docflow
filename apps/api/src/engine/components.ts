@@ -1,31 +1,19 @@
-import { COMPONENT_FIELD_LABEL, ComponentInput, type ComponentField } from '@docflow/shared';
-import { and, eq, sql } from 'drizzle-orm';
+import { COMPONENT_FIELDS, COMPONENT_FIELD_LABEL, ComponentInput } from '@docflow/shared';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { AuthUser } from '../auth/sessions.js';
 import type { Db, Tx } from '../db/client.js';
 import type { StorageService } from '../storage/storage.js';
-import { componentChanges, orderComponents, orderProducts } from '../db/schema.js';
+import { channelRounds, componentChanges, orderComponents, orderProducts } from '../db/schema.js';
 import { AppError, forbidden, notFound } from '../errors.js';
-import { canEditComponents, canSeeOrder } from './access.js';
+import { canEditComponents, canSeeComponents, canSeeOrder } from './access.js';
 import { localDay } from './clock.js';
-import { advance, loadCtx, logEvent, type OrderCtx } from './engine.js';
+import { actionsFor, advance, loadCtx, logEvent, type OrderCtx } from './engine.js';
 import { attachFiles, prepareFiles, removeUploadObjects } from './files.js';
 
 type Input = z.output<typeof ComponentInput>;
 
-const EDITABLE: ComponentField[] = [
-  'name',
-  'kind',
-  'poQuantity',
-  'orderQuantity',
-  'poDate',
-  'dispatchDate',
-  'deliverDate',
-  'lrDetails',
-  'challanNo',
-  'tridentRemark',
-  'tnsRemark',
-];
+const EDITABLE = COMPONENT_FIELDS;
 
 /** That this person may edit the order's component tables (Materials, C2); an unseen order is a 404 */
 function checkEditable(user: AuthUser, ctx: OrderCtx) {
@@ -44,18 +32,20 @@ async function componentOr404(db: Db, componentId: string) {
   return row;
 }
 
-function checkDates(input: Partial<Input>) {
-  const today = localDay(new Date());
-  for (const field of ['poDate', 'dispatchDate', 'deliverDate'] as const) {
-    const value = input[field];
-    if (value && value > today) {
-      throw new AppError(
-        400,
-        'DATE_IN_FUTURE',
-        `${COMPONENT_FIELD_LABEL[field]} is in the future.`,
-      );
-    }
+function recordedFields(
+  input: Input,
+  at: Date,
+  before?: { dispatchDate: string | null; deliverDate: string | null },
+) {
+  const today = localDay(at);
+  if (input.poDate && input.poDate > today) {
+    throw new AppError(400, 'DATE_IN_FUTURE', `${COMPONENT_FIELD_LABEL.poDate} is in the future.`);
   }
+  return {
+    ...input,
+    dispatchDate: input.markDispatched && !before?.dispatchDate ? today : undefined,
+    deliverDate: input.markDelivered && !before?.deliverDate ? today : undefined,
+  };
 }
 
 async function recordChanges(
@@ -64,6 +54,7 @@ async function recordChanges(
   row: { id: string; orderId: string; productId: string },
   changes: Array<{ field: string; oldValue: string | null; newValue: string | null }>,
   comment: string | null,
+  revisionRoundId: string | null = null,
 ) {
   if (changes.length === 0) return;
   await tx.insert(componentChanges).values(
@@ -72,6 +63,7 @@ async function recordChanges(
       orderId: row.orderId,
       productId: row.productId,
       actorId: user.id,
+      revisionRoundId,
       field: c.field,
       oldValue: c.oldValue,
       newValue: c.newValue,
@@ -87,7 +79,6 @@ export async function addComponent(
   productId: string,
   input: Input,
 ) {
-  checkDates(input);
   return db.transaction(async (tx) => {
     const ctx = await editable(tx, user, orderId);
     const [product] = await tx
@@ -99,7 +90,8 @@ export async function addComponent(
       .select({ n: sql<number>`coalesce(max(${orderComponents.srNo}), 0)::int` })
       .from(orderComponents)
       .where(eq(orderComponents.productId, productId));
-    const values = Object.fromEntries(EDITABLE.map((f) => [f, input[f] ?? null]));
+    const fields = recordedFields(input, new Date());
+    const values = Object.fromEntries(EDITABLE.map((f) => [f, fields[f] ?? null]));
     const [row] = await tx
       .insert(orderComponents)
       .values({ orderId, productId, srNo: n + 1, ...values, name: input.name, kind: input.kind })
@@ -115,7 +107,7 @@ export async function addComponent(
       })),
       input.comment,
     );
-    await logEvent(tx, {
+    const sourceEventId = await logEvent(tx, {
       orderId,
       type: 'COMPONENT_ADDED',
       actorId: user.id,
@@ -123,13 +115,12 @@ export async function addComponent(
       comment: input.comment,
       details: { product: product.name, component: input.name, kind: input.kind },
     });
-    await advance(tx, ctx);
+    await advance(tx, ctx, sourceEventId);
     return row!.id;
   });
 }
 
 export async function updateComponent(db: Db, user: AuthUser, componentId: string, input: Input) {
-  checkDates(input);
   const existing = await componentOr404(db, componentId);
   await db.transaction(async (tx) => {
     const ctx = await editable(tx, user, existing.orderId);
@@ -138,10 +129,12 @@ export async function updateComponent(db: Db, user: AuthUser, componentId: strin
       .from(orderComponents)
       .where(eq(orderComponents.id, componentId));
     if (!row) throw notFound('Component');
+    const at = new Date();
+    const fields = recordedFields(input, at, row);
     const changes = EDITABLE.flatMap((f) => {
-      if (input[f] === undefined) return [];
+      if (fields[f] === undefined) return [];
       const before = row[f] === null ? null : String(row[f]);
-      const after = input[f] === null ? null : String(input[f]);
+      const after = fields[f] === null ? null : String(fields[f]);
       return before === after ? [] : [{ field: f, oldValue: before, newValue: after }];
     });
     if (changes.length === 0) {
@@ -172,14 +165,12 @@ export async function updateComponent(db: Db, user: AuthUser, componentId: strin
     await tx
       .update(orderComponents)
       .set({
-        ...Object.fromEntries(
-          changes.map((c) => [c.field, input[c.field as ComponentField] ?? null]),
-        ),
-        updatedAt: new Date(),
+        ...Object.fromEntries(changes.map((c) => [c.field, c.newValue])),
+        updatedAt: at,
       })
       .where(eq(orderComponents.id, componentId));
     await recordChanges(tx, user, row, changes, input.comment);
-    await logEvent(tx, {
+    const sourceEventId = await logEvent(tx, {
       orderId: row.orderId,
       type: 'COMPONENT_UPDATED',
       actorId: user.id,
@@ -187,7 +178,88 @@ export async function updateComponent(db: Db, user: AuthUser, componentId: strin
       comment: input.comment,
       details: { component: row.name, fields: changes.map((c) => c.field) },
     });
-    await advance(tx, ctx);
+    await advance(tx, ctx, sourceEventId);
+  });
+}
+
+/** Edits only the current team's working copy, never the original or a submitted revision. */
+export async function updateRevision(
+  db: Db,
+  user: AuthUser,
+  componentId: string,
+  roundId: string,
+  input: Input,
+) {
+  const original = await componentOr404(db, componentId);
+  await db.transaction(async (tx) => {
+    const ctx = await loadCtx(tx, original.orderId, true);
+    if (!canSeeOrder(user, ctx) || !canSeeComponents(user, ctx)) throw notFound('Component');
+    const task = ctx.tasks.find((t) => t.stepKey === ctx.template.componentReview);
+    if (!task) throw notFound('Revision');
+    const [round, rejection] = await tx
+      .select()
+      .from(channelRounds)
+      .where(eq(channelRounds.taskId, task.id))
+      .orderBy(desc(channelRounds.round))
+      .limit(2);
+    if (
+      !round?.revisionRows ||
+      !rejection ||
+      round.id !== roundId ||
+      round.submittedAt ||
+      task.side !== 'SUBMITTER'
+    )
+      throw new AppError(409, 'REVISION_CLOSED', 'This revision is no longer editable.');
+    if (!(await actionsFor(tx, user, ctx, task)).includes('SUBMIT')) throw forbidden();
+    const previous = round.revisionRows[componentId] ?? {};
+    const before = { ...original, ...previous };
+    const at = new Date();
+    const fields = recordedFields(input, at, before);
+    const changes = EDITABLE.flatMap((field) =>
+      fields[field] === undefined || before[field] === fields[field]
+        ? []
+        : [{ field, oldValue: before[field], newValue: fields[field] ?? null }],
+    );
+    if (!changes.length && !input.comment) return;
+    const now = at.toISOString();
+    const overlay = {
+      ...previous,
+      ...Object.fromEntries(changes.map((c) => [c.field, c.newValue])),
+      updatedAt: now,
+      ...(input.comment
+        ? {
+            note: { text: input.comment, byName: user.name, at: now },
+            noteAudienceId: rejection.verdictAudienceId,
+          }
+        : {}),
+    };
+    await tx
+      .update(channelRounds)
+      .set({ revisionRows: { ...round.revisionRows, [componentId]: overlay } })
+      .where(eq(channelRounds.id, roundId));
+    await recordChanges(
+      tx,
+      user,
+      original,
+      changes.length ? changes : [{ field: 'note', oldValue: null, newValue: input.comment }],
+      input.comment,
+      roundId,
+    );
+    await logEvent(tx, {
+      orderId: original.orderId,
+      stepKey: task.stepKey,
+      taskId: task.id,
+      type: 'COMPONENT_UPDATED',
+      actorId: user.id,
+      actingAs: task.holderTeam!,
+      audienceId: rejection.verdictAudienceId,
+      comment: input.comment,
+      details: {
+        component: before.name,
+        revision: round.round - 1,
+        fields: changes.map((c) => c.field),
+      },
+    });
   });
 }
 
@@ -208,7 +280,7 @@ export async function deleteComponent(
       [{ field: 'deleted', oldValue: existing.name, newValue: null }],
       comment,
     );
-    await logEvent(tx, {
+    const sourceEventId = await logEvent(tx, {
       orderId: existing.orderId,
       type: 'COMPONENT_DELETED',
       actorId: user.id,
@@ -216,7 +288,7 @@ export async function deleteComponent(
       comment,
       details: { component: existing.name },
     });
-    await advance(tx, ctx);
+    await advance(tx, ctx, sourceEventId);
   });
 }
 
@@ -248,7 +320,7 @@ export async function uploadComponentPo(
         userId: user.id,
         componentId,
       });
-      await logEvent(tx, {
+      const sourceEventId = await logEvent(tx, {
         orderId: existing.orderId,
         type: 'COMPONENT_PO',
         actorId: user.id,
@@ -258,7 +330,7 @@ export async function uploadComponentPo(
           documents: [{ id: doc!.id, kind: doc!.kind, fileName: doc!.fileName }],
         },
       });
-      await advance(tx, ctx);
+      await advance(tx, ctx, sourceEventId);
     });
   } catch (err) {
     await discard();

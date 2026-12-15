@@ -16,11 +16,12 @@ import {
   type TaskView,
   type Team,
 } from '@docflow/shared';
-import { and, asc, desc, eq, inArray, isNotNull } from 'drizzle-orm';
+import { and, asc, desc, eq, ne, sql, inArray, isNull, isNotNull } from 'drizzle-orm';
 import type { AuthUser } from '../auth/sessions.js';
 import type { Db } from '../db/client.js';
 import {
   approvalVotes,
+  artworkRequests,
   audienceMembers,
   audiences,
   buyers,
@@ -31,7 +32,9 @@ import {
   holderIntervals,
   orderComponents,
   orderEvents,
+  marketingUpdateFiles,
   payments,
+  privateAttachments,
   shipmentCheckpoints,
 } from '../db/schema.js';
 import { notFound } from '../errors.js';
@@ -43,14 +46,21 @@ import {
   canSeeOrder,
   currentPhase,
   seesPhase,
+  seesArtwork,
+  artworkNeedsSubmission,
   type AudienceMembers,
 } from './access.js';
 import { dayCount, heldClock, localDay, sinceClock } from './clock.js';
+import { phase3Trackers } from './phase3-tracker.js';
+import { finalCbmId } from './final-cbm.js';
 import {
   actionsFor,
+  coverToken,
+  taskAccess,
   canCancel,
   canEditChain,
   canRename,
+  canPostMarketingUpdate,
   editableSlots,
   holderLabel,
   loadCtx,
@@ -145,12 +155,26 @@ function privacyOf(
   const seesDoc = (d: DocRow) =>
     canSeeDoc(user, ctx, d.kind) &&
     sees(d.audienceId) &&
-    (taggedIn(d.audienceId) ||
+    (d.kind === 'COA' ||
+      taggedIn(d.audienceId) ||
       (d.componentId && privatePhase ? seesPhase(user, ctx, privatePhase) : seesTask(d.taskId)));
   /** A private-or-not part of a step: its phase visible and its audience, or tagged in it */
   const seesPart = (taskId: string | null, audienceId: string | null) =>
     taggedIn(audienceId) || (seesTask(taskId) && sees(audienceId));
-  return { sees, sharedWith, seesTask, seesDoc, seesPart, taggedIn, hiddenPhases };
+  const phasePrivacy = ctx.template.phasePrivacy;
+  const seesEvent = (r: { type: string; audienceId: string | null; stepKey: string | null }) => {
+    if (!sees(r.audienceId)) return false;
+    if (r.type.startsWith('COMPONENT_')) {
+      return !phasePrivacy || !hiddenPhases.includes(phasePrivacy.phase);
+    }
+    if (taggedIn(r.audienceId)) return true;
+    if (!r.stepKey) return true;
+    const phase = stepOf(ctx.template, r.stepKey).phase;
+    if (!hiddenPhases.includes(phase)) return true;
+    // Marketing hears of the hidden phase only when it finishes (D29)
+    return r.type === 'GATE_PASSED' && !!phasePrivacy?.revealSteps.includes(r.stepKey);
+  };
+  return { seesEvent, sees, sharedWith, seesTask, seesDoc, seesPart, taggedIn, hiddenPhases };
 }
 
 /** The document kinds a step is about: what it attaches, and what its approval chain approves */
@@ -179,6 +203,26 @@ export function reviewDocsFor(
   return reviewKinds(step).flatMap((kind) => {
     if (!canSeeDoc(user, ctx, kind)) return [];
     const ofKind = docs.filter((d) => d.kind === kind);
+    const source = ctx.template.steps.find(
+      (s) =>
+        s.kind === 'TASK' &&
+        s.docs?.some((d) => d.kind === kind && d.namedSet) &&
+        (s.key === step.key || step.after.includes(s.key)),
+    );
+    if (source) {
+      const sourceTask = ctx.tasks.find((t) => t.stepKey === source.key);
+      const reviewTask = ctx.tasks.find((t) => t.id === task.id);
+      return ofKind
+        .filter((d) => d.taskId === sourceTask?.id && d.setNumber === reviewTask?.run)
+        .map((d) => ({
+          id: d.id,
+          kind: d.kind,
+          fileName: d.fileName,
+          fileMime: d.fileMime,
+          documentName: d.documentName,
+          setNumber: d.setNumber,
+        }));
+    }
     const doc =
       latest(ofKind.filter((d) => d.taskId === task.id)) ??
       (step.kind === 'APPROVAL_CHAIN' ? latest(ofKind) : undefined);
@@ -195,14 +239,30 @@ export async function taskViews(
   ctx: OrderCtx,
   docs: DocRow[],
   votes: Array<typeof approvalVotes.$inferSelect>,
+  privacy: Awaited<ReturnType<typeof privacyFor>>,
 ): Promise<TaskView[]> {
-  const [intervals, names] = await Promise.all([
+  const sourceIds = ctx.tasks.flatMap((t) =>
+    t.incomingEventId && t.status === 'OPEN' ? [t.incomingEventId] : [],
+  );
+  const [intervals, names, sources] = await Promise.all([
     db
       .select()
       .from(holderIntervals)
       .where(eq(holderIntervals.orderId, ctx.order.id))
       .orderBy(asc(holderIntervals.startedAt)),
     namesOf(db, [...ctx.tasks.map((t) => t.doneBy), ...[...ctx.slots.values()].flat()]),
+    sourceIds.length
+      ? db
+          .select({
+            id: orderEvents.id,
+            type: orderEvents.type,
+            audienceId: orderEvents.audienceId,
+            stepKey: orderEvents.stepKey,
+            comment: orderEvents.comment,
+          })
+          .from(orderEvents)
+          .where(and(eq(orderEvents.orderId, ctx.order.id), inArray(orderEvents.id, sourceIds)))
+      : [],
   ]);
   const order = new Map(ctx.template.steps.map((s, i) => [s.key, i]));
   const sorted = [...ctx.tasks].sort(
@@ -211,6 +271,7 @@ export async function taskViews(
       (ctx.products.find((p) => p.id === a.productId)?.position ?? 0) -
         (ctx.products.find((p) => p.id === b.productId)?.position ?? 0),
   );
+  const comments = new Map(sources.filter(privacy.seesEvent).map((e) => [e.id, e.comment]));
   const views: TaskView[] = [];
   for (const t of sorted) {
     const step = stepOf(ctx.template, t.stepKey);
@@ -222,6 +283,7 @@ export async function taskViews(
     const sameHolder = holder
       ? mine.filter((i) => i.holderTeam === holder.team && i.holderSlot === holder.slot)
       : [];
+    const actions = await actionsFor(db, user, ctx, t, votes);
     views.push({
       id: t.id,
       stepKey: t.stepKey,
@@ -237,7 +299,7 @@ export async function taskViews(
       holder: holder
         ? {
             ...holder,
-            label: holderLabel(holder),
+            label: holderLabel(holder, ctx.template),
             people: holder.slot
               ? (ctx.slots.get(holder.slot) ?? []).map((id) => names.get(id) ?? '—')
               : [],
@@ -248,7 +310,11 @@ export async function taskViews(
       doneAt: iso(t.doneAt),
       doneByName: t.doneBy ? (names.get(t.doneBy) ?? null) : null,
       held: holder ? heldClock(sameHolder) : null,
-      actions: await actionsFor(db, user, ctx, t, votes),
+      actions,
+      coverToken:
+        current && taskAccess(user, ctx, t) === 'cover' ? coverToken(ctx, t, current.id) : null,
+      incomingComment:
+        actions.length && t.incomingEventId ? (comments.get(t.incomingEventId) ?? null) : null,
       reviewDocs: reviewDocsFor(user, ctx, t, docs),
     });
   }
@@ -258,36 +324,43 @@ export async function taskViews(
 export async function orderDetail(db: Db, user: AuthUser, orderId: string): Promise<OrderDetail> {
   const ctx = await visibleCtx(db, user, orderId);
   const o = ctx.order;
-  const [[buyer], docs, rounds, votes, pays, checkpoints, privacy] = await Promise.all([
-    db.select({ name: buyers.name }).from(buyers).where(eq(buyers.id, o.buyerId)),
-    db
-      .select()
-      .from(documents)
-      .where(eq(documents.orderId, o.id))
-      .orderBy(asc(documents.uploadedAt)),
-    db
-      .select()
-      .from(channelRounds)
-      .where(eq(channelRounds.orderId, o.id))
-      .orderBy(asc(channelRounds.round)),
-    db
-      .select()
-      .from(approvalVotes)
-      .where(
-        inArray(
-          approvalVotes.taskId,
-          ctx.tasks.map((t) => t.id).concat('00000000-0000-0000-0000-000000000000'),
-        ),
-      )
-      .orderBy(asc(approvalVotes.createdAt)),
-    db.select().from(payments).where(eq(payments.orderId, o.id)).orderBy(asc(payments.verifiedAt)),
-    db
-      .select()
-      .from(shipmentCheckpoints)
-      .where(eq(shipmentCheckpoints.orderId, o.id))
-      .orderBy(asc(shipmentCheckpoints.loggedAt)),
-    privacyFor(db, user, ctx),
-  ]);
+  const [[buyer], docs, rounds, votes, pays, checkpoints, privacy, trackers, finalId] =
+    await Promise.all([
+      db.select({ name: buyers.name }).from(buyers).where(eq(buyers.id, o.buyerId)),
+      db
+        .select()
+        .from(documents)
+        .where(eq(documents.orderId, o.id))
+        .orderBy(asc(documents.uploadedAt)),
+      db
+        .select()
+        .from(channelRounds)
+        .where(eq(channelRounds.orderId, o.id))
+        .orderBy(asc(channelRounds.round)),
+      db
+        .select()
+        .from(approvalVotes)
+        .where(
+          inArray(
+            approvalVotes.taskId,
+            ctx.tasks.map((t) => t.id).concat('00000000-0000-0000-0000-000000000000'),
+          ),
+        )
+        .orderBy(asc(approvalVotes.createdAt)),
+      db
+        .select()
+        .from(payments)
+        .where(eq(payments.orderId, o.id))
+        .orderBy(asc(payments.verifiedAt)),
+      db
+        .select()
+        .from(shipmentCheckpoints)
+        .where(eq(shipmentCheckpoints.orderId, o.id))
+        .orderBy(asc(shipmentCheckpoints.loggedAt)),
+      privacyFor(db, user, ctx),
+      phase3Trackers(db, [o.id]),
+      finalCbmId(db, ctx),
+    ]);
   const names = await namesOf(db, [
     o.createdBy,
     ...docs.map((d) => d.uploadedBy),
@@ -299,7 +372,7 @@ export async function orderDetail(db: Db, user: AuthUser, orderId: string): Prom
   ]);
   const name = (id: string | null) => (id ? (names.get(id) ?? '—') : null);
   const visibleDocs = docs.filter(privacy.seesDoc);
-  const tasksView = await taskViews(db, user, ctx, visibleDocs, votes);
+  const tasksView = await taskViews(db, user, ctx, visibleDocs, votes, privacy);
   // Payments carry amounts, so the same people who may see the full PI see them
   const seePayments = canSeeDoc(user, ctx, 'PI_FULL') || canSeeDoc(user, ctx, 'PAYMENT_PROOF');
   return {
@@ -313,6 +386,7 @@ export async function orderDetail(db: Db, user: AuthUser, orderId: string): Prom
       .filter((t) => t.status === 'OPEN')
       .map((t) => (t.productName ? `${t.title} · ${t.productName}` : t.title)),
     trackerA: sinceClock(o.productionStartedAt, o.closedAt ?? undefined),
+    phase3Tracker: trackers.get(o.id) ?? null,
     trackerB: sinceClock(o.chainStartedAt, o.closedAt ?? undefined),
     createdAt: o.createdAt.toISOString(),
     updatedAt: o.updatedAt.toISOString(),
@@ -322,26 +396,36 @@ export async function orderDetail(db: Db, user: AuthUser, orderId: string): Prom
     templateVersion: o.templateVersion,
     closedAt: iso(o.closedAt),
     cancelReason: o.cancelReason,
-    slots: SLOTS.map((slot) => ({
+    slots: SLOTS.filter((s) => !ctx.template.retiredSlots?.includes(s)).map((slot) => ({
       slot,
       people: (ctx.slots.get(slot) ?? []).map((id) => ({ id, name: name(id) ?? '—' })),
       gate: SLOT_INFO[slot].hasGate ? (ctx.gates.get(slot) ?? 'ALL') : null,
     })),
     products: ctx.products,
     tasks: tasksView,
-    documents: visibleDocs.map((d) => ({
-      id: d.id,
-      kind: d.kind,
-      fileName: d.fileName,
-      fileMime: d.fileMime,
-      fileSize: d.fileSize,
-      uploadedByName: name(d.uploadedBy) ?? '—',
-      uploadedAt: d.uploadedAt.toISOString(),
-      taskId: d.taskId,
-      roundId: d.roundId,
-      componentId: d.componentId,
-      privateTo: privacy.sharedWith(d.audienceId),
-    })),
+    documents: docs.flatMap((d) => {
+      const normalAccess = privacy.seesDoc(d);
+      const isFinalCbm = d.id === finalId;
+      if (!normalAccess && !isFinalCbm) return [];
+      return [
+        {
+          isFinalCbm,
+          documentName: d.documentName,
+          setNumber: d.setNumber,
+          id: d.id,
+          kind: d.kind,
+          fileName: d.fileName,
+          fileMime: d.fileMime,
+          fileSize: d.fileSize,
+          uploadedByName: name(d.uploadedBy) ?? '—',
+          uploadedAt: d.uploadedAt.toISOString(),
+          taskId: normalAccess ? d.taskId : null,
+          roundId: normalAccess ? d.roundId : null,
+          componentId: normalAccess ? d.componentId : null,
+          privateTo: normalAccess ? privacy.sharedWith(d.audienceId) : null,
+        },
+      ];
+    }),
     rounds: rounds.flatMap((r) => {
       // A private part someone isn't in is left out entirely; one they're tagged in shows even
       // in a phase otherwise hidden from them (D29)
@@ -410,8 +494,10 @@ export async function orderDetail(db: Db, user: AuthUser, orderId: string): Prom
       })),
     canEditComponents: canEditComponents(user, ctx),
     canCancel: (o.status === 'ACTIVE' || o.status === 'NO_ACTION_NEEDED') && canCancel(user, ctx),
+    canSeeArtwork: seesArtwork(user, ctx),
     canSeeComponents: canSeeComponents(user, ctx),
     canRename: canRename(user, ctx),
+    canPostMarketingUpdate: canPostMarketingUpdate(user, ctx),
     editableSlots: canEditChain(user, ctx) ? editableSlots(ctx) : [],
     hiddenPhases: privacy.hiddenPhases,
     poAccess: !canSeeDoc(user, ctx, 'PO')
@@ -431,6 +517,8 @@ export async function orderTimeline(
   const ctx = await visibleCtx(db, user, orderId);
   const eventsQuery = db
     .select({
+      marketingFile: { id: marketingUpdateFiles.eventId, fileName: marketingUpdateFiles.fileName },
+      attachment: { id: privateAttachments.audienceId, fileName: privateAttachments.fileName },
       id: orderEvents.id,
       type: orderEvents.type,
       stepKey: orderEvents.stepKey,
@@ -443,25 +531,29 @@ export async function orderTimeline(
       at: orderEvents.createdAt,
     })
     .from(orderEvents)
+    .leftJoin(marketingUpdateFiles, eq(marketingUpdateFiles.eventId, orderEvents.id))
+    .leftJoin(
+      privateAttachments,
+      and(
+        ne(orderEvents.type, 'COMPONENT_UPDATED'),
+        eq(privateAttachments.audienceId, orderEvents.audienceId),
+      ),
+    )
     .leftJoin(employees, eq(employees.id, orderEvents.actorId))
-    .where(eq(orderEvents.orderId, orderId))
-    .orderBy(asc(orderEvents.createdAt));
+    .where(
+      and(
+        eq(orderEvents.orderId, orderId),
+        !seesArtwork(user, ctx)
+          ? ne(orderEvents.type, 'CBM_ARTWORK')
+          : artworkNeedsSubmission(user, ctx)
+            ? sql`(${orderEvents.type} <> 'CBM_ARTWORK' or exists (select 1 from ${artworkRequests} r where r.order_id=${orderEvents.orderId} and r.id::text=${orderEvents.details}->>'requestId' and r.version>0))`
+            : undefined,
+      ),
+    )
+    .orderBy(desc(orderEvents.createdAt), desc(orderEvents.id));
   const [rows, privacy] = await Promise.all([eventsQuery, privacyFor(db, user, ctx)]);
   const seePayments = canSeeDoc(user, ctx, 'PI_FULL') || canSeeDoc(user, ctx, 'PAYMENT_PROOF');
-  const privatePhase = ctx.template.phasePrivacy;
-  const shown = (r: (typeof rows)[number]) => {
-    if (!privacy.sees(r.audienceId)) return false;
-    if (privacy.taggedIn(r.audienceId)) return true;
-    if (r.type.startsWith('COMPONENT_')) {
-      return !privatePhase || !privacy.hiddenPhases.includes(privatePhase.phase);
-    }
-    if (!r.stepKey) return true;
-    const phase = stepOf(ctx.template, r.stepKey).phase;
-    if (!privacy.hiddenPhases.includes(phase)) return true;
-    // Marketing hears of the hidden phase only when it finishes (D29)
-    return r.type === 'GATE_PASSED' && !!privatePhase?.revealSteps.includes(r.stepKey);
-  };
-  return rows.filter(shown).map(({ audienceId, ...r }) => {
+  return rows.filter(privacy.seesEvent).map(({ audienceId, marketingFile, ...r }) => {
     const details = { ...(r.details as Record<string, unknown>) };
     if (Array.isArray(details.documents)) {
       details.documents = (details.documents as Array<{ kind: DocKind }>).filter((d) =>
@@ -469,7 +561,13 @@ export async function orderTimeline(
       );
     }
     if (!seePayments) delete details.payment;
-    return { ...r, privateTo: privacy.sharedWith(audienceId), details, at: r.at.toISOString() };
+    return {
+      ...r,
+      attachment: marketingFile ?? r.attachment,
+      privateTo: privacy.sharedWith(audienceId),
+      details,
+      at: r.at.toISOString(),
+    };
   });
 }
 
@@ -480,7 +578,8 @@ export async function componentTables(
 ): Promise<ComponentTables> {
   const ctx = await visibleCtx(db, user, orderId);
   if (!canSeeComponents(user, ctx)) throw notFound('Component tables');
-  const [rows, reasons, pos, privacy] = await Promise.all([
+  const qa = ctx.tasks.find((t) => t.stepKey === ctx.template.componentReview);
+  const [rows, reasons, pos, privacy, rounds] = await Promise.all([
     db
       .select()
       .from(orderComponents)
@@ -496,7 +595,13 @@ export async function componentTables(
       })
       .from(componentChanges)
       .innerJoin(employees, eq(employees.id, componentChanges.actorId))
-      .where(and(eq(componentChanges.orderId, orderId), isNotNull(componentChanges.comment)))
+      .where(
+        and(
+          eq(componentChanges.orderId, orderId),
+          isNotNull(componentChanges.comment),
+          isNull(componentChanges.revisionRoundId),
+        ),
+      )
       .orderBy(componentChanges.componentId, desc(componentChanges.createdAt)),
     // Each component's POs, newest first, for those who may open them (D29)
     db
@@ -505,6 +610,13 @@ export async function componentTables(
       .where(and(eq(documents.orderId, orderId), eq(documents.kind, 'PO')))
       .orderBy(desc(documents.uploadedAt)),
     privacyFor(db, user, ctx),
+    qa
+      ? db
+          .select()
+          .from(channelRounds)
+          .where(eq(channelRounds.taskId, qa.id))
+          .orderBy(asc(channelRounds.round))
+      : [],
   ]);
   const reasonOf = new Map(reasons.map((n) => [n.componentId, n]));
   const latestPo = new Map<string, (typeof pos)[number]>();
@@ -514,7 +626,9 @@ export async function componentTables(
   const productionDay = ctx.order.productionStartedAt
     ? localDay(ctx.order.productionStartedAt)
     : null;
-  const statusOf = (r: (typeof rows)[number]): ComponentStatus =>
+  const statusOf = (
+    r: Pick<Component, 'deliverDate' | 'dispatchDate' | 'poDate'>,
+  ): ComponentStatus =>
     r.deliverDate
       ? 'DELIVERED'
       : r.dispatchDate
@@ -522,54 +636,125 @@ export async function componentTables(
         : r.poDate
           ? 'ORDERED'
           : 'NOT_ORDERED';
+  const original = ctx.products.map((p) => {
+    const components: Component[] = rows
+      .filter((r) => r.productId === p.id)
+      .map((r) => ({
+        id: r.id,
+        productId: r.productId,
+        srNo: r.srNo,
+        name: r.name,
+        kind: r.kind,
+        poQuantity: r.poQuantity,
+        orderQuantity: r.orderQuantity,
+        poDate: r.poDate,
+        dispatchDate: r.dispatchDate,
+        deliverDate: r.deliverDate,
+        lrDetails: r.lrDetails,
+        challanNo: r.challanNo,
+        tridentRemark: r.tridentRemark,
+        tnsRemark: r.tnsRemark,
+        status: statusOf(r),
+        orderingDays: dayCount(productionDay, r.poDate),
+        deliveryDays: dayCount(r.poDate, r.deliverDate),
+        missing: COMPONENT_REQUIRED_FIELDS.filter((f) => r[f] === null),
+        po: (() => {
+          const d = latestPo.get(r.id);
+          return d && privacy.seesDoc(d)
+            ? { id: d.id, kind: d.kind, fileName: d.fileName, fileMime: d.fileMime }
+            : null;
+        })(),
+        hasPo: latestPo.has(r.id),
+        note: (() => {
+          const n = reasonOf.get(r.id);
+          return n ? { text: n.text!, byName: n.byName, at: n.at.toISOString() } : null;
+        })(),
+        delivered: r.deliverDate !== null,
+        updatedAt: r.updatedAt.toISOString(),
+      }));
+    return {
+      id: p.id,
+      name: p.name,
+      position: p.position,
+      components,
+      delivered: components.filter((c) => c.delivered).length,
+      total: components.length,
+    };
+  });
+  const confirmation = rounds.find((r) => r.verdict === 'CONFIRMED');
+  const canSeeEnd = !confirmation || privacy.sees(confirmation.verdictAudienceId);
+  const accepted = canSeeEnd ? (confirmation?.verdictAt ?? null) : null;
+  const stop = ctx.order.closedAt ?? new Date();
+  const revisions: ComponentTables['revisions'] = rounds.flatMap((r, i) => {
+    const start = rounds[i - 1];
+    if (
+      !r.revisionRows ||
+      !start?.verdictAt ||
+      !start.returnedToTeam ||
+      !privacy.sees(start.verdictAudienceId)
+    )
+      return [];
+    const submitted = privacy.sees(r.submitAudienceId) ? r.submittedAt : null;
+    const decisionVisible = privacy.sees(r.verdictAudienceId);
+    const products = original.map((p) => {
+      const components = p.components.map((c) => {
+        const patch = r.revisionRows?.[c.id];
+        if (!patch) return c;
+        const { noteAudienceId, note, ...fields } = patch;
+        const v = {
+          ...c,
+          ...fields,
+          note: note && privacy.sees(noteAudienceId ?? null) ? note : c.note,
+        };
+        const end = r.submittedAt ?? stop;
+        return {
+          ...v,
+          status: statusOf(v),
+          delivered: !!v.deliverDate,
+          missing: COMPONENT_REQUIRED_FIELDS.filter((f) => v[f] === null),
+          orderingDays: dayCount(productionDay, v.poDate, end),
+          deliveryDays: dayCount(v.poDate, v.deliverDate, end),
+        };
+      });
+      return { ...p, components, delivered: components.filter((c) => c.delivered).length };
+    });
+    return [
+      {
+        id: r.id,
+        number: i,
+        team: start.returnedToTeam,
+        reason: start.verdictComment,
+        rejectedAt: start.verdictAt.toISOString(),
+        submittedAt: iso(submitted),
+        decidedAt: decisionVisible ? iso(r.verdictAt) : null,
+        decision: decisionVisible ? r.verdict : null,
+        acceptedAt: iso(accepted),
+        fixDays: privacy.sees(r.submitAudienceId)
+          ? sinceClock(start.verdictAt, submitted ?? stop)!.days
+          : null,
+        totalDays: canSeeEnd ? sinceClock(start.verdictAt, accepted ?? stop)!.days : null,
+        editable:
+          ctx.order.status === 'ACTIVE' &&
+          qa?.status === 'OPEN' &&
+          qa.side === 'SUBMITTER' &&
+          qa.holderTeam === start.returnedToTeam &&
+          taskAccess(user, ctx, qa) !== null &&
+          !r.submittedAt &&
+          !r.verdict,
+        products,
+      },
+    ];
+  });
   return {
-    products: ctx.products.map((p) => {
-      const components: Component[] = rows
-        .filter((r) => r.productId === p.id)
-        .map((r) => ({
-          id: r.id,
-          productId: r.productId,
-          srNo: r.srNo,
-          name: r.name,
-          kind: r.kind,
-          poQuantity: r.poQuantity,
-          orderQuantity: r.orderQuantity,
-          poDate: r.poDate,
-          dispatchDate: r.dispatchDate,
-          deliverDate: r.deliverDate,
-          lrDetails: r.lrDetails,
-          challanNo: r.challanNo,
-          tridentRemark: r.tridentRemark,
-          tnsRemark: r.tnsRemark,
-          status: statusOf(r),
-          orderingDays: dayCount(productionDay, r.poDate),
-          deliveryDays: dayCount(r.poDate, r.deliverDate),
-          missing: COMPONENT_REQUIRED_FIELDS.filter((f) => r[f] === null),
-          po: (() => {
-            const d = latestPo.get(r.id);
-            return d && privacy.seesDoc(d)
-              ? { id: d.id, kind: d.kind, fileName: d.fileName, fileMime: d.fileMime }
-              : null;
-          })(),
-          hasPo: latestPo.has(r.id),
-          note: (() => {
-            const n = reasonOf.get(r.id);
-            return n ? { text: n.text!, byName: n.byName, at: n.at.toISOString() } : null;
-          })(),
-          delivered: r.deliverDate !== null,
-          updatedAt: r.updatedAt.toISOString(),
-        }));
-      return {
-        id: p.id,
-        name: p.name,
-        position: p.position,
-        components,
-        delivered: components.filter((c) => c.delivered).length,
-        total: components.length,
-      };
-    }),
+    products: original,
+    revisions,
+    reworkDays: revisions.find((r) => r.number === 1)?.totalDays ?? null,
+    frozenAt: iso(qa?.openedAt ?? null),
     editable: canEditComponents(user, ctx),
-    trackerA: sinceClock(ctx.order.productionStartedAt, ctx.order.closedAt ?? undefined),
-    trackerB: sinceClock(ctx.order.chainStartedAt, ctx.order.closedAt ?? undefined),
+    trackerA: sinceClock(
+      ctx.order.productionStartedAt,
+      qa?.openedAt ?? ctx.order.closedAt ?? undefined,
+    ),
+    trackerB: sinceClock(ctx.order.chainStartedAt, qa?.openedAt ?? ctx.order.closedAt ?? undefined),
   };
 }

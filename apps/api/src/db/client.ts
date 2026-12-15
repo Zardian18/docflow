@@ -12,7 +12,8 @@ export function createDb(connectionString: string) {
   return { pool, db };
 }
 
-export type Db = ReturnType<typeof createDb>['db'];
+/** Query/transaction API shared by the pool and an enclosing transaction (savepoints). */
+export type Db = Omit<ReturnType<typeof createDb>['db'], '$client'>;
 export type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 /** Anything queries can run on: the pool-backed db or an open transaction. */
 export type DbOrTx = Db | Tx;

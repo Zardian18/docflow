@@ -9,10 +9,10 @@ export function DocumentButtons({
   doc,
   size = 'sm',
 }: {
-  doc: Pick<ReviewDoc, 'id' | 'kind' | 'fileMime'>;
+  doc: Pick<ReviewDoc, 'id' | 'kind' | 'fileMime' | 'documentName'> & { isFinalCbm?: boolean };
   size?: 'sm' | 'xs';
 }) {
-  const what = DOC_KIND_LABEL[doc.kind];
+  const what = doc.isFinalCbm ? 'Final CBM' : (doc.documentName ?? DOC_KIND_LABEL[doc.kind]);
   const cls = size === 'xs' ? 'h-7 px-2 text-xs' : undefined;
   return (
     <span className="flex shrink-0 gap-1">
@@ -61,7 +61,9 @@ export function ReviewDocList({ docs, className }: { docs: ReviewDoc[]; classNam
           <span className="flex min-w-0 items-center gap-2 text-[13px]">
             <FileText className="text-muted-foreground size-4 shrink-0" aria-hidden />
             <span className="min-w-0">
-              <b className="font-medium">{DOC_KIND_LABEL[d.kind]}</b>{' '}
+              <b className="font-medium wrap-anywhere">
+                {d.documentName ?? DOC_KIND_LABEL[d.kind]}
+              </b>{' '}
               <span className="text-muted-foreground break-all">{d.fileName}</span>
             </span>
           </span>

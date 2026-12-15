@@ -6,6 +6,7 @@ import { expect, type Browser, type Page } from '@playwright/test';
 export const DEMO_PASSWORD = 'demo-password-1';
 export const PEOPLE = {
   admin: 'Anita Mehta',
+  nisha: 'Nisha Verma',
   rohan: 'Rohan Kapoor',
   sara: 'Sara Khan',
   priya: 'Priya Shah',
@@ -23,7 +24,10 @@ export type Person = keyof typeof PEOPLE;
 
 export const emailOf = (who: Person) => `${who}@demo.docflow.test`;
 export const authFile = (who: Person) =>
-  path.join(import.meta.dirname, '..', '.auth', `${who}.json`);
+  path.join(
+    process.env.E2E_AUTH_DIR ?? path.join(import.meta.dirname, '..', '.auth'),
+    `${who}.json`,
+  );
 
 /** A browser context signed in as `who` (sessions saved once by auth.setup.ts). */
 export async function signedIn(browser: Browser, who: Person) {

@@ -1,7 +1,7 @@
 import {
   DOC_KIND_LABEL,
   findTemplate,
-  SLOT_INFO,
+  slotLabel,
   type OrderDetail,
   type Slot,
 } from '@docflow/shared';
@@ -10,8 +10,10 @@ import { ArrowLeft, Pencil } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { toast } from 'sonner';
+import { CbmArtwork } from '@/components/CbmArtwork';
 import { DocumentButtons } from '@/components/DocumentButtons';
 import { PrivateBadge } from '@/components/PrivateBadge';
+import { Phase3Clock } from '@/components/Phase3Clock';
 import { FormError } from '@/components/forms';
 import { PageBody, PageHeader } from '@/components/PageHeader';
 import { ErrorState, ListSkeleton } from '@/components/States';
@@ -35,6 +37,7 @@ import { cn } from '@/lib/utils';
 import { ChainView } from './ChainView';
 import { ComponentTablesView } from './ComponentTablesView';
 import { ChangeSlotDialog, RenameOrderDialog } from './OrderEditDialogs';
+import { MarketingUpdateCard } from './MarketingUpdateCard';
 import { OrderHistory } from './OrderHistory';
 import { TaskActionCard } from './TaskActionCard';
 
@@ -101,6 +104,7 @@ function Details({ order }: { order: OrderDetail }) {
   const [cancelOpen, setCancelOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [changing, setChanging] = useState<Slot | null>(null);
+  const template = findTemplate(order.templateKey, order.templateVersion);
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <section className="bg-card rounded-xl border p-4 sm:p-5" aria-labelledby="named-people">
@@ -115,7 +119,7 @@ function Details({ order }: { order: OrderDetail }) {
         <dl className="mt-2 grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)] gap-x-3 gap-y-2 text-[13px]">
           {order.slots.map((s) => (
             <div key={s.slot} className="contents">
-              <dt className="text-muted-foreground">{SLOT_INFO[s.slot].label}</dt>
+              <dt className="text-muted-foreground">{slotLabel(template, s.slot)}</dt>
               <dd className="flex min-w-0 flex-wrap items-start justify-between gap-x-2">
                 <span className="min-w-0">
                   {s.people.map((p) => p.name).join(', ') || '—'}
@@ -131,7 +135,7 @@ function Details({ order }: { order: OrderDetail }) {
                     size="sm"
                     variant="ghost"
                     className="-my-1 h-7 px-2"
-                    aria-label={`Change ${SLOT_INFO[s.slot].label}`}
+                    aria-label={`Change ${slotLabel(template, s.slot)}`}
                     onClick={() => setChanging(s.slot)}
                   >
                     <Pencil aria-hidden /> Change
@@ -153,8 +157,11 @@ function Details({ order }: { order: OrderDetail }) {
             {[...order.documents].reverse().map((d) => (
               <li key={d.id} className="flex flex-wrap items-center justify-between gap-2">
                 <span className="min-w-0">
-                  <b className="font-medium">{DOC_KIND_LABEL[d.kind]}</b> ·{' '}
-                  <span className="break-all">{d.fileName}</span>
+                  <b className="font-medium wrap-anywhere">
+                    {d.isFinalCbm ? 'Final CBM' : (d.documentName ?? DOC_KIND_LABEL[d.kind])}
+                    {d.setNumber && ` · Set ${d.setNumber}`}
+                  </b>{' '}
+                  · <span className="break-all">{d.fileName}</span>
                   <span className="text-muted-foreground block text-xs">
                     {formatFileSize(d.fileSize)} · {d.uploadedByName},{' '}
                     {formatDateTime(d.uploadedAt)}
@@ -277,7 +284,8 @@ export function OrderPage() {
   }
   const o = order.data!;
   const template = findTemplate(o.templateKey, o.templateVersion);
-  const mine = o.tasks.filter((t) => t.actions.length > 0);
+  const mine = o.tasks.filter((t) => t.actions.length > 0 && !t.coverToken);
+  const cover = o.tasks.filter((t) => t.coverToken);
   const tabs: Array<{ key: Tab; label: string }> = [
     { key: 'chain', label: 'Chain' },
     ...(o.canSeeComponents ? [{ key: 'materials' as const, label: 'Materials' }] : []),
@@ -299,7 +307,7 @@ export function OrderPage() {
         }
       />
       <PageBody>
-        <div className="mb-4 grid gap-3 sm:grid-cols-3">
+        <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <div className="bg-card rounded-xl border px-4 py-3">
             <p className="text-muted-foreground text-xs">Status</p>
             <p className="mt-1">
@@ -316,6 +324,12 @@ export function OrderPage() {
           <div className="bg-card rounded-xl border px-4 py-3">
             <p className="text-muted-foreground text-xs">Since production started</p>
             <p className="mt-1 text-sm font-semibold">{clockText(o.trackerA)}</p>
+          </div>
+          <div className="bg-card rounded-xl border px-4 py-3">
+            <p className="text-muted-foreground text-xs">Phase 3 elapsed</p>
+            <div className="mt-1 text-sm">
+              <Phase3Clock tracker={o.phase3Tracker} />
+            </div>
           </div>
         </div>
 
@@ -345,19 +359,38 @@ export function OrderPage() {
 
         {tab === 'chain' && (
           <div className="flex flex-col gap-6">
-            {mine.length > 0 && (
-              <div className="flex flex-col gap-3">
-                <h2 className="text-sm font-semibold">Waiting for you</h2>
-                {mine.map((t) => (
-                  <TaskActionCard
-                    key={`${t.id}-${t.side}-${t.run}`}
-                    order={o}
-                    task={t}
-                    template={template}
-                  />
-                ))}
-              </div>
+            {[
+              { label: 'Waiting for you', tasks: mine },
+              { label: 'Optional cover', tasks: cover },
+            ].map(
+              ({ label, tasks }) =>
+                tasks.length > 0 && (
+                  <div key={label} className="flex flex-col gap-3">
+                    <h2 className="text-sm font-semibold">{label}</h2>
+                    {tasks.map((t) => (
+                      <TaskActionCard
+                        key={`${t.id}-${t.side}-${t.run}-${t.coverToken ?? ''}`}
+                        order={o}
+                        task={t}
+                        template={template}
+                      />
+                    ))}
+                  </div>
+                ),
             )}
+            {o.canSeeArtwork && template.artworkPreparation && (
+              <CbmArtwork
+                orderId={o.id}
+                create={
+                  mine.find(
+                    (t) =>
+                      t.stepKey === template.artworkPreparation?.parent && t.side === 'SUBMITTER',
+                  )?.waitingSince
+                }
+              />
+            )}
+            {o.canPostMarketingUpdate && <MarketingUpdateCard key={o.id} orderId={o.id} />}
+            {o.phase >= 2 && <OrderHistory order={o} template={template} marketingOnly />}
             <ChainView order={o} template={template} />
           </div>
         )}

@@ -1,4 +1,12 @@
-import { SLOT_INFO, type Gate, type Slot } from '@docflow/shared';
+import {
+  CURRENT_TEMPLATE,
+  SLOTS,
+  SLOT_INFO,
+  slotLabel,
+  type Gate,
+  type Slot,
+  type Template,
+} from '@docflow/shared';
 import { X } from 'lucide-react';
 import { AsyncCombobox } from '@/components/AsyncCombobox';
 import { Button } from '@/components/ui/button';
@@ -29,13 +37,15 @@ export function SlotEditor({
   onChange,
   showGates,
   problems,
-  only,
+  template = CURRENT_TEMPLATE,
+  only = SLOTS.filter((s) => !template.retiredSlots?.includes(s)),
 }: {
   value: SlotValue[];
   onChange: (next: SlotValue[]) => void;
   showGates: boolean;
   problems: Partial<Record<Slot, string>>;
   only?: Slot[];
+  template?: Template;
 }) {
   const set = (slot: Slot, patch: Partial<SlotValue>) =>
     onChange(value.map((v) => (v.slot === slot ? { ...v, ...patch } : v)));
@@ -47,7 +57,7 @@ export function SlotEditor({
           {group.slots
             .filter((s) => !only || only.includes(s))
             .map((slot) => {
-              const info = SLOT_INFO[slot];
+              const info = { ...SLOT_INFO[slot], label: slotLabel(template, slot) };
               const v = value.find((x) => x.slot === slot)!;
               const problem = problems[slot];
               const pick = (

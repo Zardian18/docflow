@@ -13,7 +13,12 @@ import {
 import { and, asc, count, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { issuePasswordLink } from '../auth/password-links.js';
-import { capabilitiesOf, revokeEmployeeSessions, teamsOf } from '../auth/sessions.js';
+import {
+  capabilitiesOf,
+  revokeEmployeeSessions,
+  teamsOf,
+  withCapability,
+} from '../auth/sessions.js';
 import type { DbOrTx, Tx } from '../db/client.js';
 import {
   buyers,
@@ -145,7 +150,7 @@ export const employeeRoutes: FastifyPluginAsyncZod<
               db
                 .select({ id: employeeCapabilities.employeeId })
                 .from(employeeCapabilities)
-                .where(eq(employeeCapabilities.capability, query.capability)),
+                .where(withCapability(query.capability)),
             )
           : undefined,
       );

@@ -1,4 +1,4 @@
-import { SLOT_INFO, type Buyer } from '@docflow/shared';
+import { CURRENT_TEMPLATE, slotLabel, type Buyer } from '@docflow/shared';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft } from 'lucide-react';
@@ -68,7 +68,7 @@ function ChainSummary({ slots }: { slots: SlotValue[] }) {
     <dl className="grid grid-cols-[minmax(0,11rem)_minmax(0,1fr)] gap-x-3 gap-y-2 text-[13px]">
       {slots.map((s) => (
         <div key={s.slot} className="contents">
-          <dt className="text-muted-foreground">{SLOT_INFO[s.slot].label}</dt>
+          <dt className="text-muted-foreground">{slotLabel(CURRENT_TEMPLATE, s.slot)}</dt>
           <dd className="min-w-0">
             {s.people.length ? s.people.map((p) => p.name).join(', ') : '—'}
             {s.gate && s.people.length > 1 && (
