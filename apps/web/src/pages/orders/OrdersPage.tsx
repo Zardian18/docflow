@@ -15,6 +15,7 @@ import { ChoiceSelect, DateField } from '@/components/ListFilters';
 import { PageBody, PageHeader } from '@/components/PageHeader';
 import { ResponsiveTable, type Column } from '@/components/ResponsiveTable';
 import { EmptyState } from '@/components/States';
+import { Phase3Clock } from '@/components/Phase3Clock';
 import { StatusPill } from '@/components/StatusPill';
 import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
@@ -126,6 +127,11 @@ export function OrdersPage() {
       sortKey: 'trackerA',
       className: 'whitespace-nowrap',
       cell: (o) => <span className="text-[13px]">{clockText(o.trackerA)}</span>,
+    },
+    {
+      key: 'phase3Tracker',
+      header: 'Phase 3 elapsed',
+      cell: (o) => <Phase3Clock tracker={o.phase3Tracker} />,
     },
     {
       key: 'updated',

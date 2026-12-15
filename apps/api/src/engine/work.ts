@@ -1,6 +1,6 @@
 import {
   findTemplate,
-  SLOT_INFO,
+  slotLabel,
   stepOf,
   TEAM_LABEL,
   type Slot,
@@ -10,19 +10,34 @@ import {
   type WorkQuery,
   type WorkResponse,
 } from '@docflow/shared';
-import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { AuthUser } from '../auth/sessions.js';
 import type { Db } from '../db/client.js';
-import { buyers, documents, employees, notices, orders } from '../db/schema.js';
+import {
+  reminderDismissals,
+  buyers,
+  documents,
+  employees,
+  notices,
+  orders,
+  privateAttachments,
+  marketingUpdateFiles,
+  orderEvents,
+} from '../db/schema.js';
 import { sinceClock } from './clock.js';
-import { canSeeOrder } from './access.js';
-import { actionsOfKind, loadCtxs } from './engine.js';
+import { phase3Trackers } from './phase3-tracker.js';
+import { canSeeOrder, hasApproverRole } from './access.js';
+import { actionsOfKind, loadCtxs, taskAccess, type OrderCtx } from './engine.js';
 import { privacyForMany, reviewDocsFor } from './views.js';
 
 type Query = z.output<typeof WorkQuery>;
 
 interface Row extends Record<string, unknown> {
+  run: number;
+  overdue: boolean;
+  dismissed: boolean;
+  interval_id: string;
   task_id: string;
   order_id: string;
   number: number;
@@ -45,17 +60,19 @@ interface Row extends Record<string, unknown> {
   chain_started_at: Date | null;
 }
 
-/** What waits for this person: tasks held by their teams, or by a slot naming them (Q8) */
-export async function myWork(db: Db, user: AuthUser, query: Query): Promise<WorkResponse> {
+function assignmentQuery(user: AuthUser, includeCover = false) {
+  const cutoff = new Date(Date.now() - 120 * 60 * 60 * 1000).toISOString();
   const teams = user.teams.length
     ? sql`t.holder_team::text in (${sql.join(
         user.teams.map((t) => sql`${t}`),
         sql`, `,
       )})`
     : sql`false`;
-  const base = sql`
-    select t.id as task_id, t.order_id, o.number, o.ref, b.id as buyer_id, b.name as buyer_name,
-           t.step_key, t.phase,
+  return sql`
+    select hi.started_at < ${cutoff}::timestamptz as overdue,
+           exists(select 1 from reminder_dismissals d where d.interval_id=hi.id and d.employee_id=${user.id}) as dismissed,
+           hi.id as interval_id, t.id as task_id, t.order_id, o.number, o.ref, b.id as buyer_id, b.name as buyer_name,
+           t.step_key, t.phase, t.run,
            p.name as product_name, t.tag, t.holder_team, t.holder_slot, t.side,
            o.template_key, o.template_version, hi.started_at as waiting_since,
            h.held_seconds, h.held_since, o.production_started_at, o.chain_started_at
@@ -74,21 +91,43 @@ export async function myWork(db: Db, user: AuthUser, query: Query): Promise<Work
       ) h
      where t.status = 'OPEN'
        and o.status in ('ACTIVE', 'NO_ACTION_NEEDED')
-       and (${teams} or (t.holder_slot is not null and exists (
+       and (${includeCover} or ${teams} or (t.holder_slot is not null and exists (
              select 1 from order_slot_people s
               where s.order_id = t.order_id and s.slot = t.holder_slot and s.employee_id = ${user.id})))
        -- An approver who has voted on this stage is done with it, even if others haven't
        and not exists (
              select 1 from approval_votes v
               where v.task_id = t.id and v.run = t.run and v.stage = t.side and v.employee_id = ${user.id})`;
+}
 
-  // Messages and files shared with this person, until they mark them read (D29)
-  const [{ rows: all }, unread] = await Promise.all([
-    db.execute<Row>(base),
+function reminderVisible(user: AuthUser, ctx: OrderCtx | undefined, r: Row) {
+  const task = ctx?.tasks.find((t) => t.id === r.task_id);
+  return ctx && task && canSeeOrder(user, ctx) && taskAccess(user, ctx, task) === 'assigned';
+}
+
+function taskTitle(r: Row) {
+  const step = stepOf(findTemplate(r.template_key, r.template_version), r.step_key);
+  return step.kind === 'APPROVAL_CHAIN'
+    ? `${step.title} · ${step.stages.find((s) => s.key === r.side)?.title ?? ''}`
+    : step.title;
+}
+
+/** What waits for this person across their teams and named slots. */
+export async function myWork(db: Db, user: AuthUser, query: Query): Promise<WorkResponse> {
+  // Keep private messages in the inbox even after opening them.
+  const canCover = hasApproverRole(user);
+  const [{ rows: candidates }, shared] = await Promise.all([
+    db.execute<Row>(assignmentQuery(user, canCover)),
     db
       .select({
+        marketingFile: {
+          id: marketingUpdateFiles.eventId,
+          fileName: marketingUpdateFiles.fileName,
+        },
+        attachment: { id: privateAttachments.audienceId, fileName: privateAttachments.fileName },
         id: notices.id,
         kind: notices.kind,
+        unread: sql<boolean>`${notices.readAt} is null`,
         orderId: notices.orderId,
         orderRef: orders.ref,
         buyerName: buyers.name,
@@ -100,17 +139,58 @@ export async function myWork(db: Db, user: AuthUser, query: Query): Promise<Work
         at: notices.createdAt,
       })
       .from(notices)
+      .leftJoin(
+        orderEvents,
+        and(
+          eq(orderEvents.orderId, notices.orderId),
+          eq(orderEvents.audienceId, notices.audienceId),
+          eq(orderEvents.type, 'MARKETING_UPDATE'),
+        ),
+      )
+      .leftJoin(marketingUpdateFiles, eq(marketingUpdateFiles.eventId, orderEvents.id))
+      .leftJoin(
+        privateAttachments,
+        and(
+          eq(notices.kind, 'PRIVATE_MESSAGE'),
+          eq(notices.audienceId, privateAttachments.audienceId),
+        ),
+      )
       .innerJoin(orders, eq(orders.id, notices.orderId))
       .innerJoin(buyers, eq(buyers.id, orders.buyerId))
       .leftJoin(employees, eq(employees.id, notices.actorId))
-      .where(and(eq(notices.employeeId, user.id), isNull(notices.readAt)))
-      .orderBy(desc(notices.createdAt))
-      .limit(100),
+      .where(
+        and(
+          eq(notices.employeeId, user.id),
+          or(eq(notices.kind, 'PRIVATE_MESSAGE'), isNull(notices.readAt)),
+        ),
+      )
+      .orderBy(desc(notices.createdAt), desc(notices.id)),
   ]);
 
-  const keep = (r: Row) => {
+  const ctxOf = await loadCtxs(db, [
+    ...new Set([...candidates.map((r) => r.order_id), ...shared.map((n) => n.orderId)]),
+  ]);
+  const all = candidates.flatMap((r) => {
+    const ctx = ctxOf.get(r.order_id);
+    const task = ctx?.tasks.find((t) => t.id === r.task_id);
+    if (
+      !ctx ||
+      !task ||
+      !canSeeOrder(user, ctx) ||
+      task.run !== r.run ||
+      task.side !== r.side ||
+      task.holderTeam !== r.holder_team ||
+      task.holderSlot !== r.holder_slot
+    )
+      return [];
+    const mode = taskAccess(user, ctx, task);
+    return mode ? [{ ...r, cover: mode === 'cover' }] : [];
+  });
+  const keep = (r: Row & { cover: boolean }) => {
+    if ((query.tab === 'COVER') !== r.cover) return false;
     if (query.tab === 'NAMED' && !r.holder_slot) return false;
-    if (query.tab && query.tab !== 'NAMED' && r.holder_team !== query.tab) return false;
+    if (query.tab && query.tab !== 'NAMED' && query.tab !== 'COVER' && r.holder_team !== query.tab)
+      return false;
     if (query.buyerId && r.buyer_id !== query.buyerId) return false;
     if (query.stepKey && r.step_key !== query.stepKey) return false;
     if (query.tag && r.tag !== query.tag) return false;
@@ -146,13 +226,24 @@ export async function myWork(db: Db, user: AuthUser, query: Query): Promise<Work
 
   // The latest document each step is about, so it opens straight from the dashboard (D27)
   const orderIds = [...new Set(shown.map((r) => r.order_id))];
-  const [ctxOf, docs] = await Promise.all([
-    loadCtxs(db, [...orderIds, ...unread.map((n) => n.orderId)]),
+  const pending = all.filter((r) => !r.cover && r.overdue && !r.dismissed);
+  const dashboardOrderIds = [
+    ...new Set([...orderIds, ...pending.map((r) => r.order_id), ...shared.map((n) => n.orderId)]),
+  ];
+  const [docs, trackers] = await Promise.all([
     orderIds.length
       ? db.select().from(documents).where(inArray(documents.orderId, orderIds))
       : Promise.resolve([]),
+    phase3Trackers(db, dashboardOrderIds),
   ]);
-  const privacies = await privacyForMany(db, user, [...ctxOf.values()]);
+  const privacies = await privacyForMany(
+    db,
+    user,
+    dashboardOrderIds.flatMap((id) => {
+      const ctx = ctxOf.get(id);
+      return ctx ? [ctx] : [];
+    }),
+  );
   // Only documents this person may open: by kind, phase and private audience (D29)
   const docsOf = new Map<string, typeof docs>();
   for (const d of docs) {
@@ -173,21 +264,20 @@ export async function myWork(db: Db, user: AuthUser, query: Query): Promise<Work
       const asSlot = r.holder_slot;
       return {
         taskId: r.task_id,
+        phase3Tracker: trackers.get(r.order_id) ?? null,
         orderId: r.order_id,
         orderRef: r.ref,
         buyerName: r.buyer_name,
         stepKey: r.step_key,
-        title:
-          step.kind === 'APPROVAL_CHAIN'
-            ? `${step.title} · ${step.stages.find((s) => s.key === r.side)?.title ?? ''}`
-            : step.title,
+        title: taskTitle(r),
         phase: r.phase,
         productName: r.product_name,
         tag: r.tag,
+        cover: r.cover,
         as: {
           team: asTeam,
           slot: asSlot,
-          label: asTeam ? TEAM_LABEL[asTeam] : asSlot ? SLOT_INFO[asSlot].label : '',
+          label: asTeam ? TEAM_LABEL[asTeam] : asSlot ? slotLabel(template, asSlot) : '',
         },
         waitingSince: new Date(r.waiting_since).toISOString(),
         held: {
@@ -208,7 +298,7 @@ export async function myWork(db: Db, user: AuthUser, query: Query): Promise<Work
 
   const tabCounts = new Map<string, number>();
   for (const r of all) {
-    const tab = r.holder_team ?? 'NAMED';
+    const tab = r.cover ? 'COVER' : (r.holder_team ?? 'NAMED');
     tabCounts.set(tab, (tabCounts.get(tab) ?? 0) + 1);
   }
   const tabs = [
@@ -216,24 +306,75 @@ export async function myWork(db: Db, user: AuthUser, query: Query): Promise<Work
     ...(tabCounts.has('NAMED') || user.capabilities.some((c) => c !== 'ADMIN')
       ? [{ tab: 'NAMED', label: 'Named on orders', count: tabCounts.get('NAMED') ?? 0 }]
       : []),
+    ...(canCover
+      ? [{ tab: 'COVER', label: 'Optional cover', count: tabCounts.get('COVER') ?? 0 }]
+      : []),
   ];
   const uniq = <T extends { id: string; name: string }>(list: T[]) =>
     [...new Map(list.map((x) => [x.id, x])).values()].sort((a, b) => a.name.localeCompare(b.name));
   // A notice shows only while its order and message are still open to this person (F7)
-  const stillShared = (n: (typeof unread)[number]) => {
+  const stillShared = (n: (typeof shared)[number]) => {
     const ctx = ctxOf.get(n.orderId);
     return (
       !!ctx && canSeeOrder(user, ctx) && privacies.get(n.orderId)!.seesPart(n.taskId, n.audienceId)
     );
   };
   return {
+    viewerId: user.id,
+    reminders: pending
+      .filter((r) => reminderVisible(user, ctxOf.get(r.order_id), r))
+      .sort(
+        (a, b) =>
+          new Date(a.waiting_since).getTime() - new Date(b.waiting_since).getTime() ||
+          a.interval_id.localeCompare(b.interval_id),
+      )
+      .map((r) => ({
+        id: r.interval_id,
+        taskId: r.task_id,
+        orderId: r.order_id,
+        orderRef: r.ref,
+        title: taskTitle(r),
+        productName: r.product_name,
+        waitingSince: new Date(r.waiting_since).toISOString(),
+      })),
+    assignmentIds: all.filter((r) => !r.cover).map((r) => r.interval_id),
     items,
     tabs,
-    buyers: uniq(all.map((r) => ({ id: r.buyer_id, name: r.buyer_name }))),
-    notices: unread
-      .filter(stillShared)
-      .map(({ audienceId: _audience, ...n }) => ({ ...n, at: n.at.toISOString() })),
+    buyers: uniq(
+      all
+        .filter((r) => (query.tab === 'COVER') === r.cover)
+        .map((r) => ({ id: r.buyer_id, name: r.buyer_name })),
+    ),
+    notices: shared.filter(stillShared).map(({ audienceId: _audience, marketingFile, ...n }) => ({
+      ...n,
+      attachment: marketingFile ?? n.attachment,
+      at: n.at.toISOString(),
+      phase3Tracker: trackers.get(n.orderId) ?? null,
+    })),
   };
+}
+
+/** Serialize with workflow handovers, then recheck the very same open interval. */
+export async function dismissReminder(db: Db, user: AuthUser, id: string) {
+  return db.transaction(async (tx) => {
+    const {
+      rows: [order],
+    } = await tx.execute<{ id: string }>(sql`select o.id from orders o
+      join tasks t on t.order_id=o.id join holder_intervals hi on hi.task_id=t.id
+      where hi.id=${id} and hi.ended_at is null for update of o`);
+    if (!order) return false;
+    const {
+      rows: [r],
+    } = await tx.execute<Row>(sql`${assignmentQuery(user)} and hi.id=${id}`);
+    if (!r?.overdue) return false;
+    const ctx = (await loadCtxs(tx, [order.id])).get(order.id);
+    if (!reminderVisible(user, ctx, r)) return false;
+    await tx
+      .insert(reminderDismissals)
+      .values({ employeeId: user.id, intervalId: id })
+      .onConflictDoNothing();
+    return true;
+  });
 }
 
 /** Marks one of this person's notices read; someone else's is a 404 (D29) */

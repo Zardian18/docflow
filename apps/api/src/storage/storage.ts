@@ -30,6 +30,8 @@ export interface StorageService {
     key: string,
     opts: {
       fileName: string;
+      /** For artwork, require this signed header in addition to the URL. */
+      ifNoneMatch?: string;
       expiresInSeconds: number;
       disposition?: 'inline' | 'attachment';
       contentType?: string;

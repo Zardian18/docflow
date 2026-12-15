@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import {
   expectAccessible,
@@ -23,6 +24,13 @@ test('a private send-back reaches only the people it is shared with (D29)', asyn
   await openOrder(lina.page, ORDERS.loops);
   const c = card(lina.page, /^Packaging annexure/);
   await c.getByLabel('Make this private').check();
+  const file = c.getByRole('group', { name: 'Private attachment' });
+  await file.locator('input[type=file]').setInputFiles({
+    name: 'private-note.pdf',
+    mimeType: 'application/pdf',
+    buffer: pdf('Private note'),
+  });
+  await expect(file.getByText('Uploaded')).toBeVisible();
   await c.getByRole('combobox', { name: /Share with a person/ }).click();
   // Approvers and Head Approvers aren't offered: they're always included (D31)
   await lina.page.getByPlaceholder('Search by name').fill('Priya');
@@ -42,23 +50,42 @@ test('a private send-back reaches only the people it is shared with (D29)', asyn
   // Unread shared messages make the tab stand out
   await rohan.page.goto('/work');
   await expect(rohan.page.getByRole('tab', { name: /Shared with you/ })).toHaveClass(
-    /bg-primary-soft/,
+    /bg-status-red-bg/,
   );
   await rohan.page.goto('/work?tab=shared');
   const notice = rohan.page
     .getByRole('list', { name: 'Shared with you' })
     .getByRole('listitem')
-    .first();
+    .filter({ hasText: secret });
   await expect(notice).toContainText('Lina Fernandes shared a private message with you');
   await expect(notice).toContainText(secret);
   await expectAccessible(rohan.page, 'shared with you');
-  await openOrder(rohan.page, ORDERS.loops);
+  await expect(notice.getByText(/Unread/)).toBeVisible();
+  const read = rohan.page.waitForResponse(
+    (res) => res.request().method() === 'POST' && /\/v1\/notices\/[^/]+\/read$/.test(res.url()),
+  );
+  await notice.getByRole('link').click();
+  expect((await read).ok()).toBe(true);
   await expect(rohan.page.getByText('In the hands of the teams working on it.')).toBeVisible();
   await expect(rohan.page.getByText(secret)).toBeVisible();
   await expect(rohan.page.getByRole('tab', { name: 'Materials' })).toHaveCount(0);
   await rohan.page.goto('/work?tab=shared');
-  await rohan.page.getByRole('button', { name: 'Mark as read' }).first().click();
-  await expect(rohan.page.getByText(secret)).toHaveCount(0);
+  await expect(notice).toContainText(secret);
+  await expect(notice.getByText(/Unread/)).toHaveCount(0);
+  await expect(notice.getByRole('button', { name: 'Mark as read' })).toHaveCount(0);
+  const download = async (scope: typeof notice) => {
+    const [saved] = await Promise.all([
+      rohan.page.waitForEvent('download'),
+      scope.getByRole('button', { name: 'Download private-note.pdf' }).click(),
+    ]);
+    expect(saved.suggestedFilename()).toBe('private-note.pdf');
+    expect(await saved.failure()).toBeNull();
+    expect(await readFile((await saved.path())!)).toEqual(pdf('Private note'));
+  };
+  await download(notice);
+  await notice.getByRole('link').click();
+  await rohan.page.getByRole('tab', { name: 'History' }).click();
+  await download(rohan.page.getByRole('list', { name: 'Order history' }));
   await rohan.context.close();
 
   // Design isn't part of the annexure loop and wasn't tagged: nothing at all
@@ -123,7 +150,8 @@ test('Purchase orders in the Chain tab: Materials attaches, Approvers and Admin 
     page.getByRole('region', { name: /Purchase orders for each component/ });
   // Materials: every component of every product, each with its PO and an upload area
   const kabir = await signedIn(browser, 'kabir');
-  await openOrder(kabir.page, ORDERS.delivery);
+  // Use a pre-QA order; the delivery scenario may have already frozen its originals.
+  await openOrder(kabir.page, ORDERS.loops);
   await expect(area(kabir.page)).toBeVisible();
   await expect(area(kabir.page).getByText('PO uploaded').first()).toBeVisible();
   await expect(

@@ -50,7 +50,7 @@ const CAPABILITY_HINT: Record<Capability, string> = {
   ADMIN: 'Manages employees, companies and buyers, and sees every order',
   MARKETING: 'Creates orders and is named on them',
   CREATOR: 'Drafts the CBM and the PI',
-  APPROVER: 'Can be named as an Approver',
+  APPROVER: 'Can vote when named and cover operational work',
   HEAD_APPROVER: 'Can be named as a Head Approver',
 };
 
@@ -83,7 +83,7 @@ function AccessFields({
         hint="People named on orders, chosen per company."
         value={capabilities}
         onChange={(v) => onCapabilities(v as Capability[])}
-        options={CAPABILITIES.map((c) => ({
+        options={CAPABILITIES.filter((c) => c !== 'HEAD_APPROVER').map((c) => ({
           value: c,
           label: CAPABILITY_LABEL[c],
           note: CAPABILITY_HINT[c],

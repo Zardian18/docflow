@@ -1,6 +1,7 @@
 import {
   DOC_KIND_LABEL,
   OrderRef,
+  ProductionBatch,
   SHIPMENT_STATUS_LABEL,
   SHIPMENT_STATUSES,
   stepOf,
@@ -19,9 +20,12 @@ import {
 import { useMutation } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { toast } from 'sonner';
+import { BatchFields } from './BatchFields';
+import { emptyBatch } from './batchDraft';
 import { ReviewDocList } from '@/components/DocumentButtons';
 import { FileDropzone, type UploadState } from '@/components/FileDropzone';
 import { FormError } from '@/components/forms';
+import { IndiaActionDate } from '@/components/IndiaActionDate';
 import { PrivatePicker, type PrivateValue } from '@/components/PrivatePicker';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -37,11 +41,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { api, errorMessage } from '@/lib/api';
 import { useRefreshOrder } from '@/lib/refresh';
 import { waitedFor } from '@/lib/labels';
-
-const today = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
 
 /** What each action's button says, from the step's own labels */
 function actionLabel(step: StepDef, action: TaskAction): string {
@@ -73,7 +72,7 @@ function docsFor(
   step: StepDef,
   task: TaskView,
   action: TaskAction,
-): Array<{ kind: DocKind; required: boolean }> {
+): Array<{ kind: DocKind; required: boolean; namedSet?: boolean }> {
   if (step.kind === 'TASK' && action === 'COMPLETE') return step.docs ?? [];
   if (step.kind === 'REVIEW_LOOP' && step.doc) {
     if (action === 'SUBMIT') return [{ kind: step.doc, required: step.startsWith === 'SUBMITTER' }];
@@ -96,7 +95,6 @@ function needsOf(step: StepDef, task: TaskView, action: TaskAction) {
       (step.kind === 'TASK' && step.form === 'PAYMENT' && action === 'COMPLETE') ||
       (stage?.form === 'PAYMENT' && action === 'APPROVE'),
     products: step.kind === 'TASK' && step.form === 'PRODUCTS' && action === 'COMPLETE',
-    date: action === 'LOG' || action === 'CHECKPOINT',
     returnTeams:
       step.kind === 'REVIEW_LOOP' && action === 'RETURN' && step.submitters.length > 1
         ? step.submitters.flatMap((a) => ('team' in a ? [a.team] : []))
@@ -121,16 +119,21 @@ export function TaskActionCard({
   template: Template;
 }) {
   const step = stepOf(template, task.stepKey);
+  const handover = step.kind === 'TASK' && step.form === 'BATCHES';
+  const [batches, setBatches] = useState(() =>
+    handover ? order.products.map((p) => emptyBatch(p.id)) : [],
+  );
   const actions = task.actions as TaskAction[];
   const id = useId();
   const refresh = useRefreshOrder(order.id, ['order', 'timeline', 'work', 'orders', 'components']);
   const [comment, setComment] = useState('');
-  const [date, setDate] = useState(today());
   const [uploads, setUploads] = useState<Record<string, UploadState>>({});
+  const [drafts, setDrafts] = useState<Array<{ key: string; name: string; file: UploadState }>>([
+    { key: 'first', name: '', file: { kind: 'empty' } },
+  ]);
   const [products, setProducts] = useState(order.products.map((p) => p.name).join('\n'));
   const [ref, setRef] = useState(order.ref);
   const [payment, setPayment] = useState({
-    receivedOn: today(),
     amount: '',
     currency: 'INR',
     reference: '',
@@ -138,6 +141,7 @@ export function TaskActionCard({
   const [toTeam, setToTeam] = useState<Team | ''>('');
   const [status, setStatus] = useState<ShipmentStatus>('IN_TRANSIT');
   const [problem, setProblem] = useState<string>();
+  const [privateFile, setPrivateFile] = useState<UploadState>({ kind: 'empty' });
   const [privateTo, setPrivateTo] = useState<PrivateValue | null>(null);
 
   const stage =
@@ -149,7 +153,6 @@ export function TaskActionCard({
     .filter((d, i, list) => list.findIndex((x) => x.kind === d.kind) === i);
   const showPayment = all.some((x) => x.needs.payment);
   const showProducts = all.some((x) => x.needs.products);
-  const showDate = all.some((x) => x.needs.date);
   const returnTeams = all.flatMap((x) => x.needs.returnTeams);
   const negative = actions.find(isNegative);
   const earlierKinds = new Set(
@@ -160,6 +163,8 @@ export function TaskActionCard({
     mutationFn: (body: TaskActionRequest) => api.tasks.act(task.id, body),
     onSuccess: (_data, body) => {
       toast.success(`${step.title}: ${actionLabel(step, body.action as TaskAction).toLowerCase()}`);
+      setPrivateTo(null);
+      setPrivateFile({ kind: 'empty' });
       void refresh();
     },
   });
@@ -167,11 +172,25 @@ export function TaskActionCard({
   const submit = (action: TaskAction) => {
     setProblem(undefined);
     const needs = needsOf(step, task, action);
+    const named = needs.docs.find((d) => d.namedSet);
+    if (named && (!drafts.length || drafts.some((d) => !d.name.trim() || d.file.kind !== 'done')))
+      return setProblem('Name and attach every draft before submitting the set.');
     const attached = needs.docs.flatMap((d) => {
+      if (d.namedSet)
+        return drafts.flatMap((row) =>
+          row.file.kind === 'done'
+            ? [{ kind: d.kind, uploadId: row.file.uploadId, documentName: row.name.trim() }]
+            : [],
+        );
       const u = uploads[d.kind];
       return u?.kind === 'done' ? [{ uploadId: u.uploadId, kind: d.kind }] : [];
     });
-    if (Object.values(uploads).some((u) => u.kind === 'uploading')) {
+    if (privateTo && privateFile.kind === 'error')
+      return setProblem('Replace or remove the private attachment.');
+    if (
+      (privateTo && privateFile.kind === 'uploading') ||
+      Object.values(uploads).some((u) => u.kind === 'uploading')
+    ) {
       return setProblem('Wait for the upload to finish.');
     }
     for (const d of needs.docs) {
@@ -195,13 +214,17 @@ export function TaskActionCard({
       if (!checked.success) return setProblem(checked.error.issues[0]?.message);
     }
     if (needs.payment && !payment.amount) return setProblem('Enter the amount received.');
+    const parsed = handover ? ProductionBatch.array().min(1).safeParse(batches) : null;
+    if (parsed && !parsed.success)
+      return setProblem('Complete every batch field and attach its COA before sharing.');
     act.mutate({
+      ...(parsed?.success ? { batches: parsed.data } : {}),
       action,
+      ...(task.coverToken ? { coverToken: task.coverToken } : {}),
       comment: comment.trim() || null,
       uploads: attached,
       ...(needs.products ? { products: productList, orderRef: ref.trim() } : {}),
       ...(needs.payment ? { payment: { ...payment, reference: payment.reference || null } } : {}),
-      ...(needs.date ? { date } : {}),
       ...(needs.returnTeams.length && toTeam ? { toTeam } : {}),
       ...(action === 'CHECKPOINT' ? { shipmentStatus: status } : {}),
       ...(privateTo
@@ -209,6 +232,7 @@ export function TaskActionCard({
             privateTo: {
               employeeIds: privateTo.people.map((p) => p.id),
               teams: privateTo.teams,
+              ...(privateFile.kind === 'done' ? { attachmentUploadId: privateFile.uploadId } : {}),
             },
           }
         : {}),
@@ -220,6 +244,12 @@ export function TaskActionCard({
       aria-labelledby={`${id}-title`}
       className="bg-card border-primary/40 flex min-w-0 flex-col gap-4 rounded-xl border-2 p-4 sm:p-5"
     >
+      {task.incomingComment && (
+        <div className="border-primary/40 bg-muted rounded-md border-l-2 px-3 py-2">
+          <p className="text-muted-foreground text-xs font-medium">Incoming handoff</p>
+          <p className="mt-1 text-sm whitespace-pre-wrap wrap-anywhere">{task.incomingComment}</p>
+        </div>
+      )}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <h3 id={`${id}-title`} className="text-sm font-semibold">
@@ -238,7 +268,22 @@ export function TaskActionCard({
         )}
       </div>
 
+      {task.coverToken && (
+        <p className="text-sm font-medium">Optional cover for {task.holder?.label}</p>
+      )}
+      <IndiaActionDate />
+
       <ReviewDocList docs={task.reviewDocs} />
+      {handover && (
+        <BatchFields
+          products={order.products}
+          rows={batches}
+          setRows={(update) => {
+            setProblem(undefined);
+            setBatches(update);
+          }}
+        />
+      )}
 
       {step.kind === 'TASK' && step.needsComponentDoc && (
         // POs are attached in one place, the Purchase orders area at the start of the chain (D31)
@@ -252,23 +297,79 @@ export function TaskActionCard({
         </p>
       )}
 
-      {docs.map((d) => (
-        <div key={d.kind} className="flex flex-col gap-1.5">
-          <span className="text-muted-foreground text-[13px]">
-            {task.reviewDocs.some((r) => r.kind === d.kind) ? 'New version of the ' : ''}
-            {DOC_KIND_LABEL[d.kind]}
-            {d.required ? '' : ' (optional)'}
-            {d.action === 'RETURN' && actions.length > 1 && ', when sending back'}
-            {earlierKinds.has(d.kind) && ' · already attached; upload only to replace it'}
-          </span>
-          <FileDropzone
-            compact
-            label={`Drop the ${DOC_KIND_LABEL[d.kind]} here, or click to browse`}
-            state={uploads[d.kind] ?? { kind: 'empty' }}
-            onChange={(s) => setUploads((u) => ({ ...u, [d.kind]: s }))}
-          />
+      {docs.some((d) => d.namedSet) && (
+        <div className="flex min-w-0 flex-col gap-3">
+          {drafts.map((r, i) => (
+            <fieldset key={r.key} className="flex min-w-0 flex-col gap-2 rounded-lg border p-3">
+              <legend className="px-1 text-xs font-medium">Document {i + 1}</legend>
+              <Label htmlFor={`${id}-${r.key}`}>Document name {i + 1}</Label>
+              <Input
+                id={`${id}-${r.key}`}
+                maxLength={160}
+                placeholder="e.g. Draft packing list"
+                value={r.name}
+                onChange={(e) => {
+                  setProblem(undefined);
+                  const name = e.currentTarget.value;
+                  setDrafts((rows) => rows.map((x) => (x.key === r.key ? { ...x, name } : x)));
+                }}
+              />
+              <FileDropzone
+                compact
+                label="Choose draft file"
+                state={r.file}
+                onChange={(file) =>
+                  setDrafts((rows) => rows.map((x) => (x.key === r.key ? { ...x, file } : x)))
+                }
+              />
+              {drafts.length > 1 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="self-end"
+                  onClick={() => setDrafts((rows) => rows.filter((x) => x.key !== r.key))}
+                >
+                  Remove document {i + 1}
+                </Button>
+              )}
+            </fieldset>
+          ))}
+          <Button
+            type="button"
+            variant="outline"
+            className="self-start"
+            disabled={drafts.length >= 10}
+            onClick={() =>
+              setDrafts((rows) => [
+                ...rows,
+                { key: crypto.randomUUID(), name: '', file: { kind: 'empty' } },
+              ])
+            }
+          >
+            Add document
+          </Button>
         </div>
-      ))}
+      )}
+      {docs
+        .filter((d) => !d.namedSet)
+        .map((d) => (
+          <div key={d.kind} className="flex flex-col gap-1.5">
+            <span className="text-muted-foreground text-[13px]">
+              {task.reviewDocs.some((r) => r.kind === d.kind) ? 'New version of the ' : ''}
+              {DOC_KIND_LABEL[d.kind]}
+              {d.required ? '' : ' (optional)'}
+              {d.action === 'RETURN' && actions.length > 1 && ', when sending back'}
+              {earlierKinds.has(d.kind) && ' · already attached; upload only to replace it'}
+            </span>
+            <FileDropzone
+              compact
+              label={`Drop the ${DOC_KIND_LABEL[d.kind]} here, or click to browse`}
+              state={uploads[d.kind] ?? { kind: 'empty' }}
+              onChange={(s) => setUploads((u) => ({ ...u, [d.kind]: s }))}
+            />
+          </div>
+        ))}
 
       {showProducts && (
         <>
@@ -306,22 +407,10 @@ export function TaskActionCard({
       )}
 
       {showPayment && (
-        <fieldset className="grid gap-3 sm:grid-cols-4">
+        <fieldset className="grid gap-3 sm:grid-cols-3">
           <legend className="text-muted-foreground mb-1.5 text-[13px]">
             Payment received{negative ? ' (when approving)' : ''}
           </legend>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor={`${id}-received`} className="text-[13px] font-normal">
-              Date
-            </Label>
-            <Input
-              id={`${id}-received`}
-              type="date"
-              max={today()}
-              value={payment.receivedOn}
-              onChange={(e) => setPayment((p) => ({ ...p, receivedOn: e.target.value }))}
-            />
-          </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={`${id}-amount`} className="text-[13px] font-normal">
               Amount
@@ -380,22 +469,6 @@ export function TaskActionCard({
         </div>
       )}
 
-      {showDate && (
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`${id}-date`} className="text-muted-foreground text-[13px] font-normal">
-            When it happened
-          </Label>
-          <Input
-            id={`${id}-date`}
-            type="date"
-            max={today()}
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-            className="w-full sm:w-48"
-          />
-        </div>
-      )}
-
       {returnTeams.length > 0 && (
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={`${id}-to`} className="text-muted-foreground text-[13px] font-normal">
@@ -433,7 +506,36 @@ export function TaskActionCard({
         />
       </div>
 
-      <PrivatePicker orderId={order.id} value={privateTo} onChange={setPrivateTo} />
+      {handover && (
+        <p className="text-muted-foreground text-sm">
+          Privacy applies only to the comment and its optional attachment. The batch records and
+          certificates are shared with this order’s Marketing person and Logistics.
+        </p>
+      )}
+      <PrivatePicker
+        orderId={order.id}
+        value={privateTo}
+        onChange={(value) => {
+          setPrivateTo(value);
+          if (!value) setPrivateFile({ kind: 'empty' });
+        }}
+      />
+      {privateTo && (
+        <fieldset className="min-w-0">
+          <legend className="mb-1 text-sm font-medium">Private attachment</legend>
+          <FileDropzone
+            compact
+            label="Attach a file to this private message (optional)"
+            state={privateFile}
+            onChange={setPrivateFile}
+          />
+          {privateFile.kind === 'error' && (
+            <Button type="button" variant="ghost" onClick={() => setPrivateFile({ kind: 'empty' })}>
+              Remove attachment
+            </Button>
+          )}
+        </fieldset>
+      )}
 
       <FormError message={problem ?? (act.error ? errorMessage(act.error) : undefined)} />
       <div className="flex flex-wrap gap-2">

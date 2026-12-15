@@ -96,6 +96,13 @@ jobs:
       - run: pnpm --filter @docflow/shared run build
       - run: pnpm --filter @docflow/e2e exec playwright install --with-deps chromium
       - run: pnpm --filter @docflow/e2e e2e
+      # Each invocation reseeds this job's disposable Postgres service. The date
+      # scenarios advance the same demo orders as the main suite and each other.
+      - name: Action dates on desktop and touch, each against a fresh seed
+        run: |
+          for width in 1440 375; do
+            DATE12_WIDTH="$width" pnpm --filter @docflow/e2e exec playwright test date12.local.spec.ts
+          done
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

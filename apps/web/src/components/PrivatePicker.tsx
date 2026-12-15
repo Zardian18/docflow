@@ -19,9 +19,11 @@ export function PrivatePicker({
   orderId,
   value,
   onChange,
+  orderUpdate = false,
 }: {
   orderId: string;
   value: PrivateValue | null;
+  orderUpdate?: boolean;
   onChange: (v: PrivateValue | null) => void;
 }) {
   const id = useId();
@@ -40,9 +42,11 @@ export function PrivatePicker({
       {value && (
         <>
           <p className="text-muted-foreground text-xs">
-            Only the people and teams you add here will see this, plus whoever the step goes to and
-            Admin. The order’s approvers and Head Approvers are always tagged. Everyone tagged gets
-            a notice on My Work.
+            {orderUpdate
+              ? 'You, the people and teams you tag, Admin and approvers can read this update.'
+              : 'Only the people and teams you add here will see this, plus whoever the step goes to and Admin.'}{' '}
+            The order’s approvers and Head Approvers are always tagged. Everyone tagged gets a
+            notice on My Work.
           </p>
           <AsyncCombobox
             label="Share with a person"

@@ -2,6 +2,7 @@ import {
   COMPONENT_FIELD_LABEL,
   COMPONENT_REQUIRED_FIELDS,
   COMPONENT_STATUS_LABEL,
+  TEAM_LABEL,
   TAG_LABEL,
   TAGS,
   type Component,
@@ -17,6 +18,7 @@ import { useId, useState } from 'react';
 import { toast } from 'sonner';
 import { DocumentButtons } from '@/components/DocumentButtons';
 import { FormError } from '@/components/forms';
+import { IndiaActionDate } from '@/components/IndiaActionDate';
 import { EmptyState, ErrorState, ListSkeleton } from '@/components/States';
 import { StatusPill } from '@/components/StatusPill';
 import { Button } from '@/components/ui/button';
@@ -40,9 +42,16 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { api, errorMessage } from '@/lib/api';
 import { useRefreshOrder } from '@/lib/refresh';
-import { formatDate, formatDateTime } from '@/lib/format';
+import { formatDateTime, formatIndiaDate } from '@/lib/format';
 import { clockText, days } from '@/lib/labels';
 import type { PillTone } from '@/components/StatusPill';
+
+const indiaTime = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  dateStyle: 'medium',
+  timeStyle: 'short',
+});
+const qaTime = (iso: string) => indiaTime.format(new Date(iso)) + ' IST';
 
 const STATUS_TONE: Record<ComponentStatus, PillTone> = {
   NOT_ORDERED: 'grey',
@@ -80,8 +89,8 @@ const blank = (): Draft => ({
   poQuantity: '',
   orderQuantity: '',
   poDate: null,
-  dispatchDate: null,
-  deliverDate: null,
+  markDispatched: false,
+  markDelivered: false,
   lrDetails: '',
   challanNo: '',
   tridentRemark: '',
@@ -95,8 +104,8 @@ const fromRow = (c: Component): Draft => ({
   poQuantity: c.poQuantity ?? '',
   orderQuantity: c.orderQuantity ?? '',
   poDate: c.poDate,
-  dispatchDate: c.dispatchDate,
-  deliverDate: c.deliverDate,
+  markDispatched: false,
+  markDelivered: false,
   lrDetails: c.lrDetails ?? '',
   challanNo: c.challanNo ?? '',
   tridentRemark: c.tridentRemark ?? '',
@@ -109,6 +118,7 @@ function ComponentDialog({
   productId,
   productName,
   row,
+  revisionId,
   open,
   onOpenChange,
 }: {
@@ -116,6 +126,7 @@ function ComponentDialog({
   productId: string;
   productName: string;
   row: Component | null;
+  revisionId?: string;
   open: boolean;
   onOpenChange: (o: boolean) => void;
 }) {
@@ -127,7 +138,9 @@ function ComponentDialog({
     mutationFn: () => {
       const body: ComponentInput = { ...draft, comment: draft.comment || null };
       return row
-        ? api.components.update(row.id, body)
+        ? revisionId
+          ? api.components.updateRevision(row.id, revisionId, body)
+          : api.components.update(row.id, body)
         : api.components.add(orderId, productId, body);
     },
     onSuccess: () => {
@@ -152,19 +165,45 @@ function ComponentDialog({
       />
     </div>
   );
-  const dateField = (k: 'poDate' | 'dispatchDate' | 'deliverDate') => (
+  const poDateField = (
     <div className="flex flex-col gap-1.5">
-      <Label htmlFor={`${id}-${k}`} className="text-muted-foreground text-[13px] font-normal">
-        {labelOf(k)}
+      <Label htmlFor={`${id}-poDate`} className="text-muted-foreground text-[13px] font-normal">
+        {labelOf('poDate')}
       </Label>
       <Input
-        id={`${id}-${k}`}
+        id={`${id}-poDate`}
         type="date"
-        value={draft[k] ?? ''}
-        onChange={(e) => set(k, e.target.value || null)}
+        value={draft.poDate ?? ''}
+        onChange={(e) => set('poDate', e.target.value || null)}
       />
     </div>
   );
+  const milestone = (
+    field: 'dispatchDate' | 'deliverDate',
+    mark: 'markDispatched' | 'markDelivered',
+    label: string,
+  ) => {
+    const recorded = row?.[field];
+    return (
+      <div className="flex flex-col gap-1.5">
+        <span className="text-muted-foreground text-[13px]">{labelOf(field)}</span>
+        {recorded ? (
+          <time className="text-sm" dateTime={recorded}>
+            {recorded}
+          </time>
+        ) : (
+          <Label className="min-h-8 gap-2 text-[13px] font-normal">
+            <input
+              type="checkbox"
+              checked={draft[mark]}
+              onChange={(e) => set(mark, e.target.checked)}
+            />
+            {label}
+          </Label>
+        )}
+      </div>
+    );
+  };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
@@ -220,9 +259,14 @@ function ComponentDialog({
           </div>
           {text('poQuantity', 'What the buyer ordered')}
           {text('orderQuantity', 'What was made')}
-          {dateField('poDate')}
-          {dateField('dispatchDate')}
-          {dateField('deliverDate')}
+          {poDateField}
+          <fieldset className="grid gap-3 sm:col-span-2 sm:grid-cols-2">
+            <legend className="mb-2">
+              <IndiaActionDate />
+            </legend>
+            {milestone('dispatchDate', 'markDispatched', 'Record dispatch')}
+            {milestone('deliverDate', 'markDelivered', 'Record delivery')}
+          </fieldset>
           {text('lrDetails')}
           {text('challanNo')}
           <div className="flex flex-col gap-1.5 sm:col-span-2">
@@ -335,26 +379,105 @@ export function ComponentTablesView({ orderId }: { orderId: string }) {
     row: Component | null;
   } | null>(null);
   const [historyRow, setHistoryRow] = useState<Component | null>(null);
+  const [selection, setSelection] = useState<string>('original');
   if (tables.isPending) return <ListSkeleton />;
   if (tables.error) return <ErrorState error={tables.error} onRetry={() => tables.refetch()} />;
   const data = tables.data!;
+  const revision = data.revisions.find((r) => r.id === selection);
+  const products = revision?.products ?? data.products;
+  const editable = revision ? revision.editable : data.editable;
   const cell = 'border-b px-3 py-2 align-top whitespace-nowrap';
-  const productionDay = data.trackerA ? formatDate(data.trackerA.since) : '';
+  const productionDay = data.trackerA ? formatIndiaDate(data.trackerA.since) : '';
   return (
-    <div className="flex flex-col gap-6">
-      <p className="text-muted-foreground text-[13px]">
-        Production started {clockText(data.trackerA)}. Order started {clockText(data.trackerB)}.
-        {data.editable
-          ? ' You can edit these tables until Production hands over to Logistics.'
-          : ''}{' '}
-        List every component of a product, even before ordering it. “Ordered” needs at least one
-        component of that type, and Production can start once every component has its dates, Challan
-        No. and LR Details.
-      </p>
-      {data.products.length === 0 && (
+    <section aria-label="Materials record" className="flex min-w-0 flex-col gap-4">
+      {data.frozenAt && (
+        <>
+          <h2 className="text-base font-semibold">Materials · Original and QA revisions</h2>
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Original and QA revisions">
+            <Button
+              size="sm"
+              variant={!revision ? 'default' : 'outline'}
+              aria-pressed={!revision}
+              onClick={() => setSelection('original')}
+            >
+              Original
+            </Button>
+            {data.revisions.map((r) => (
+              <Button
+                key={r.id}
+                size="sm"
+                variant={r.id === selection ? 'default' : 'outline'}
+                aria-pressed={r.id === selection}
+                onClick={() => setSelection(r.id)}
+              >
+                Revision {r.number}
+              </Button>
+            ))}
+          </div>
+          {revision ? (
+            <div className="bg-card space-y-3 rounded-xl border p-4">
+              <h3 className="font-semibold">
+                Revision {revision.number} · {TEAM_LABEL[revision.team]} · Whole order
+              </h3>
+              <p className="text-sm">{revision.reason}</p>
+              {data.reworkDays !== null && (
+                <p className="text-sm">
+                  <strong>Total order rework:</strong> {days(data.reworkDays)} from the first
+                  rejection {revision.acceptedAt ? 'to acceptance' : 'so far'}.
+                </p>
+              )}
+              <dl className="grid gap-3 text-sm sm:grid-cols-3">
+                {[
+                  ['Rejected', qaTime(revision.rejectedAt)],
+                  ['Resubmitted', revision.submittedAt ? qaTime(revision.submittedAt) : '—'],
+                  [
+                    'Production decision',
+                    revision.decision === 'RETURNED'
+                      ? 'Returned again'
+                      : revision.decision === 'CONFIRMED'
+                        ? 'Accepted'
+                        : '—',
+                  ],
+                  ['Decision date', revision.decidedAt ? qaTime(revision.decidedAt) : '—'],
+                  [
+                    'Time with fixing team',
+                    revision.fixDays === null ? '—' : days(revision.fixDays),
+                  ],
+                  [
+                    'From this rejection to order acceptance',
+                    revision.totalDays === null
+                      ? '—'
+                      : days(revision.totalDays) +
+                        (revision.acceptedAt
+                          ? ` · ${qaTime(revision.acceptedAt)}`
+                          : ' · not yet accepted'),
+                  ],
+                ].map(([label, value]) => (
+                  <div key={label}>
+                    <dt className="text-muted-foreground text-xs">{label}</dt>
+                    <dd>{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          ) : (
+            <p className="text-sm">
+              Original · frozen when Production QA started on {qaTime(data.frozenAt)}.
+            </p>
+          )}
+        </>
+      )}
+      {!revision && (
+        <p className="text-muted-foreground text-[13px]">
+          Production started {clockText(data.trackerA)}. Order started {clockText(data.trackerB)}.
+          {data.editable &&
+            ' Materials can edit these rows. Production can start once every component has its dates, Challan No. and LR Details.'}
+        </p>
+      )}
+      {products.length === 0 && (
         <EmptyState title="No products yet">Products are listed with the PI.</EmptyState>
       )}
-      {data.products.map((p) => (
+      {products.map((p) => (
         <section
           key={p.id}
           aria-labelledby={`product-${p.id}`}
@@ -488,7 +611,7 @@ export function ComponentTablesView({ orderId }: { orderId: string }) {
                       </td>
                       <td className={cell + ' text-right'}>
                         <span className="flex justify-end gap-1">
-                          {data.editable && (
+                          {editable && (
                             <Button
                               size="icon"
                               variant="ghost"
@@ -524,6 +647,7 @@ export function ComponentTablesView({ orderId }: { orderId: string }) {
         <ComponentDialog
           key={dialog.row?.id ?? `new-${dialog.productId}`}
           orderId={orderId}
+          revisionId={revision?.id}
           productId={dialog.productId}
           productName={dialog.productName}
           row={dialog.row}
@@ -532,6 +656,6 @@ export function ComponentTablesView({ orderId }: { orderId: string }) {
         />
       )}
       <HistoryDialog row={historyRow} onClose={() => setHistoryRow(null)} />
-    </div>
+    </section>
   );
 }

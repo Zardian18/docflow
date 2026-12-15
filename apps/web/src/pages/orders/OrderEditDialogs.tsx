@@ -1,4 +1,4 @@
-import { OrderRef, SLOT_INFO, type OrderDetail, type Slot } from '@docflow/shared';
+import { findTemplate, OrderRef, slotLabel, type OrderDetail, type Slot } from '@docflow/shared';
 import { useMutation } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { toast } from 'sonner';
@@ -102,6 +102,7 @@ export function ChangeSlotDialog({
   slot: Slot;
   onClose: () => void;
 }) {
+  const template = findTemplate(order.templateKey, order.templateVersion);
   const id = useId();
   const current = order.slots.find((s) => s.slot === slot)!;
   const [value, setValue] = useState<SlotValue[]>([
@@ -121,7 +122,7 @@ export function ChangeSlotDialog({
         reason,
       }),
     onSuccess: () => {
-      toast.success(`${SLOT_INFO[slot].label} changed for this order`);
+      toast.success(`${slotLabel(template, slot)} changed for this order`);
       refresh();
       onClose();
     },
@@ -140,7 +141,7 @@ export function ChangeSlotDialog({
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>Change {SLOT_INFO[slot].label}</DialogTitle>
+          <DialogTitle>Change {slotLabel(template, slot)}</DialogTitle>
           <DialogDescription>
             For this order only. Add or remove people, and choose whether all of them must approve
             or any one is enough.
@@ -154,6 +155,7 @@ export function ChangeSlotDialog({
           }
         />
         <SlotEditor
+          template={template}
           value={value}
           onChange={(next) => setValue(next.filter((v) => v.slot === slot))}
           showGates

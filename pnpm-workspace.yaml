@@ -24,3 +24,5 @@ overrides:
   # undici DoS / redirect / TLS advisories (patched 7.30.1): wrangler's local simulator only,
   # same minor line
   'miniflare>undici': 7.30.1
+  # The pinned local simulator fixes ws to an affected version; keep its release unchanged.
+  'miniflare@5.20261001.0-alpha>ws': 8.23.0

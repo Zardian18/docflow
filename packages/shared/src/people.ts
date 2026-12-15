@@ -30,6 +30,9 @@ export const TEAM_LABEL: Record<Team, string> = {
 export const CAPABILITIES = ['ADMIN', 'MARKETING', 'CREATOR', 'APPROVER', 'HEAD_APPROVER'] as const;
 export const Capability = z.enum(CAPABILITIES);
 export type Capability = z.infer<typeof Capability>;
+/** HEAD_APPROVER remains readable for compatibility, but is no longer a separate role. */
+export const canonicalCapability = (capability: Capability): Capability =>
+  capability === 'HEAD_APPROVER' ? 'APPROVER' : capability;
 
 export const CAPABILITY_LABEL: Record<Capability, string> = {
   ADMIN: 'Admin',
@@ -65,7 +68,7 @@ export const SLOT_INFO: Record<
   PI_APPROVER: { label: 'PI Approver', capability: 'APPROVER', multiple: true, hasGate: true },
   PI_HEAD: {
     label: 'PI Head Approver',
-    capability: 'HEAD_APPROVER',
+    capability: 'APPROVER',
     multiple: true,
     hasGate: true,
   },
@@ -77,14 +80,14 @@ export const SLOT_INFO: Record<
   },
   PAY_HEAD: {
     label: 'Payment Head Approver',
-    capability: 'HEAD_APPROVER',
+    capability: 'APPROVER',
     multiple: true,
     hasGate: true,
   },
   BOL_APPROVER: { label: 'BL Approver', capability: 'APPROVER', multiple: true, hasGate: true },
   BOL_HEAD: {
     label: 'BL Head Approver',
-    capability: 'HEAD_APPROVER',
+    capability: 'APPROVER',
     multiple: true,
     hasGate: true,
   },
@@ -110,11 +113,12 @@ export interface SlotPeople {
  */
 export function slotProblems(
   slots: readonly SlotPeople[],
-  { requireAll }: { requireAll: boolean },
+  { requireAll, retiredSlots = [] }: { requireAll: boolean; retiredSlots?: Slot[] },
 ): Partial<Record<Slot, string>> {
   const problems: Partial<Record<Slot, string>> = {};
   const people = (slot: Slot) => slots.find((s) => s.slot === slot)?.employeeIds ?? [];
   for (const slot of SLOTS) {
+    if (retiredSlots.includes(slot)) continue;
     const ids = people(slot);
     if (requireAll && ids.length === 0) problems[slot] = 'Choose someone';
     if (!SLOT_INFO[slot].multiple && ids.length > 1) problems[slot] = 'Choose one person';

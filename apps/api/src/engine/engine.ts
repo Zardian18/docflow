@@ -1,5 +1,7 @@
 import {
   APPROVER_SLOTS,
+  canonicalCapability,
+  slotLabel,
   COMPONENT_REQUIRED_FIELDS,
   DOC_KIND_LABEL,
   CURRENT_TEMPLATE,
@@ -13,6 +15,7 @@ import {
   type Actor,
   type DocKind,
   type Gate,
+  MarketingUpdate,
   OrderCreate,
   orderRef,
   type Slot,
@@ -28,6 +31,7 @@ import type { AuthUser } from '../auth/sessions.js';
 import type { Db, Tx } from '../db/client.js';
 import {
   approvalVotes,
+  artworkRequests,
   audienceMembers,
   audiences,
   buyers,
@@ -46,15 +50,24 @@ import {
   orderSlotGates,
   orderSlotPeople,
   payments,
+  privateAttachments,
+  marketingUpdateFiles,
+  productionBatches,
   shipmentCheckpoints,
   tasks,
   teamMembers,
 } from '../db/schema.js';
 import { AppError, conflict, forbidden, notFound } from '../errors.js';
 import type { StorageService } from '../storage/storage.js';
-import { canSeeOrder, inSlot } from './access.js';
-import { instantForLocalDate } from './clock.js';
-import { attachFiles, prepareFiles, removeUploadObjects } from './files.js';
+import { canSeeOrder, currentPhase, hasApproverRole, inSlot, seesPhase } from './access.js';
+import { localDay } from './clock.js';
+import {
+  attachFiles,
+  claimUploads,
+  prepareFiles,
+  removeUploadObjects,
+  type PreparedFile,
+} from './files.js';
 
 type ActionInput = z.output<typeof TaskActionRequest>;
 type CreateInput = z.output<typeof OrderCreate>;
@@ -82,8 +95,8 @@ const badRequest = (code: string, message: string, details?: unknown) =>
 export const actorHolder = (actor: Actor): Holder =>
   'team' in actor ? { team: actor.team, slot: null } : { team: null, slot: actor.slot };
 
-export const holderLabel = (h: Holder) =>
-  h.team ? TEAM_LABEL[h.team] : h.slot ? SLOT_INFO[h.slot].label : '—';
+export const holderLabel = (h: Holder, template: Template) =>
+  h.team ? TEAM_LABEL[h.team] : h.slot ? slotLabel(template, h.slot) : '—';
 
 export async function loadCtx(tx: Tx | Db, orderId: string, lock = false): Promise<OrderCtx> {
   const ctx = (await loadCtxs(tx, [orderId], lock)).get(orderId);
@@ -167,6 +180,36 @@ export function isHolder(user: Pick<AuthUser, 'id' | 'teams'>, ctx: OrderCtx, ho
   return false;
 }
 
+/** Real assignments always win. Approval stages (including pooled voting and draft review)
+ * never permit cover. An unassigned named slot is not an operational assignment. */
+export function taskAccess(user: AuthUser, ctx: OrderCtx, task: TaskRow) {
+  if (task.status !== 'OPEN' || isClosed(ctx.order)) return null;
+  const step = stepOf(ctx.template, task.stepKey);
+  if (!seesPhase(user, ctx, step.phase)) return null;
+  if (isHolder(user, ctx, { team: task.holderTeam, slot: task.holderSlot })) return 'assigned';
+  if (
+    !hasApproverRole(user) ||
+    step.kind === 'APPROVAL_CHAIN' ||
+    !actionsOfKind(step.kind, task.side).length
+  )
+    return null;
+  return task.holderTeam || (task.holderSlot && ctx.slots.get(task.holderSlot)?.length)
+    ? 'cover'
+    : null;
+}
+
+/** A form is bound to the open assignment interval and the actual named assignee(s).
+ * Returning to the same side creates a new interval; replacing a named person does not. */
+export function coverToken(ctx: OrderCtx, task: TaskRow, intervalId: string) {
+  return [
+    intervalId,
+    task.run,
+    task.side ?? '',
+    task.holderTeam ?? task.holderSlot,
+    ...(task.holderSlot ? [...(ctx.slots.get(task.holderSlot) ?? [])].sort() : []),
+  ].join(':');
+}
+
 type VoteRow = Pick<typeof approvalVotes.$inferSelect, 'taskId' | 'run' | 'stage' | 'employeeId'>;
 
 /**
@@ -175,16 +218,12 @@ type VoteRow = Pick<typeof approvalVotes.$inferSelect, 'taskId' | 'run' | 'stage
  */
 export async function actionsFor(
   tx: Tx | Db,
-  user: Pick<AuthUser, 'id' | 'teams'>,
+  user: AuthUser,
   ctx: OrderCtx,
   task: TaskRow,
   votes?: VoteRow[],
 ): Promise<TaskAction[]> {
-  if (task.status !== 'OPEN' || isClosed(ctx.order)) {
-    return [];
-  }
-  const holder = { team: task.holderTeam, slot: task.holderSlot };
-  if (!isHolder(user, ctx, holder)) return [];
+  if (!taskAccess(user, ctx, task)) return [];
   const { kind } = stepOf(ctx.template, task.stepKey);
   if (kind === 'APPROVAL_CHAIN') {
     // One vote per person per stage per run
@@ -253,13 +292,32 @@ function takesPart(user: Pick<AuthUser, 'id' | 'teams'>, ctx: OrderCtx, step: St
  */
 async function allowedAction(
   tx: Tx | Db,
-  user: Pick<AuthUser, 'id' | 'teams'>,
+  user: AuthUser,
   ctx: OrderCtx,
   task: TaskRow,
-  action: TaskAction,
+  input: ActionInput,
 ) {
-  if ((await actionsFor(tx, user, ctx, task)).includes(action)) return;
-  if (!takesPart(user, ctx, stepOf(ctx.template, task.stepKey))) throw forbidden();
+  const access = taskAccess(user, ctx, task);
+  const step = stepOf(ctx.template, task.stepKey);
+  const stale = () =>
+    conflict('STALE_COVER', 'This assignment has changed. Refresh before covering it.');
+  if (input.coverToken !== undefined || access === 'cover') {
+    if (!hasApproverRole(user) || step.kind === 'APPROVAL_CHAIN') throw forbidden();
+    if (access !== 'cover' || !input.coverToken) throw stale();
+    const [interval] = await tx
+      .select({ id: holderIntervals.id })
+      .from(holderIntervals)
+      .where(and(eq(holderIntervals.taskId, task.id), isNull(holderIntervals.endedAt)));
+    if (
+      !interval ||
+      input.coverToken !== coverToken(ctx, task, interval.id) ||
+      !actionsOfKind(step.kind, task.side).includes(input.action)
+    )
+      throw stale();
+    return;
+  }
+  if ((await actionsFor(tx, user, ctx, task)).includes(input.action)) return;
+  if (!takesPart(user, ctx, step)) throw forbidden();
   throw conflict(
     'ALREADY_HANDLED',
     'This step has moved on since you opened it. Refresh to see where it is now.',
@@ -279,25 +337,37 @@ export async function logEvent(
     actingAs?: string | null;
     comment?: string | null;
     details?: Record<string, unknown>;
+    at?: Date;
     /** A private message's audience (D29) */
     audienceId?: string | null;
   },
 ) {
-  await tx.insert(orderEvents).values({
-    orderId: e.orderId,
-    type: e.type,
-    taskId: e.taskId ?? null,
-    stepKey: e.stepKey ?? null,
-    actorId: e.actorId ?? null,
-    actingAs: e.actingAs ?? null,
-    comment: e.comment ?? null,
-    details: e.details ?? {},
-    audienceId: e.audienceId ?? null,
-  });
+  const [event] = await tx
+    .insert(orderEvents)
+    .values({
+      orderId: e.orderId,
+      type: e.type,
+      taskId: e.taskId ?? null,
+      stepKey: e.stepKey ?? null,
+      actorId: e.actorId ?? null,
+      actingAs: e.actingAs ?? null,
+      comment: e.comment ?? null,
+      details: e.details ?? {},
+      createdAt: e.at,
+      audienceId: e.audienceId ?? null,
+    })
+    .returning({ id: orderEvents.id });
+  return event!.id;
 }
 
 /** Hands a task to a new holder (or to nobody), closing the previous holder interval; saves the task. */
-async function handOver(tx: Tx, task: TaskRow, holder: Holder | null, reason: string) {
+async function handOver(
+  tx: Tx,
+  task: TaskRow,
+  holder: Holder | null,
+  reason: string,
+  sourceEventId: string | null = null,
+) {
   await tx
     .update(holderIntervals)
     .set({ endedAt: sql`clock_timestamp()` })
@@ -319,6 +389,7 @@ async function handOver(tx: Tx, task: TaskRow, holder: Holder | null, reason: st
       status: task.status,
       side: task.side,
       run: task.run,
+      incomingEventId: sourceEventId,
       holderTeam: task.holderTeam,
       holderSlot: task.holderSlot,
       openedAt: task.openedAt,
@@ -363,6 +434,7 @@ async function openTask(
   step: StepDef,
   productId: string | null,
   reason: string,
+  sourceEventId: string | null,
 ) {
   let task = taskOf(ctx, step.key, productId);
   if (!task) {
@@ -378,7 +450,10 @@ async function openTask(
       .returning();
     task = created!;
     ctx.tasks.push(task);
-  } else if (step.kind === 'APPROVAL_CHAIN') {
+  } else if (
+    step.kind === 'APPROVAL_CHAIN' ||
+    (step.kind === 'TASK' && step.docs?.some((d) => d.namedSet))
+  ) {
     task.run += 1;
   }
   task.status = 'OPEN';
@@ -404,7 +479,7 @@ async function openTask(
       task.side = null;
       holder = actorHolder(step.actor);
   }
-  await handOver(tx, task, holder, reason);
+  await handOver(tx, task, holder, reason, sourceEventId);
   await logEvent(tx, {
     orderId: ctx.order.id,
     type: 'STEP_OPENED',
@@ -413,7 +488,7 @@ async function openTask(
     details: {
       productId,
       run: task.run,
-      holder: holder ? holderLabel(holder) : null,
+      holder: holder ? holderLabel(holder, ctx.template) : null,
     },
   });
   return task;
@@ -429,7 +504,7 @@ async function completeTask(
   at: Date = new Date(),
 ) {
   task.status = 'DONE';
-  task.doneAt = new Date();
+  task.doneAt = at;
   task.doneBy = userId;
   await handOver(tx, task, null, 'DONE');
   const o = ctx.order;
@@ -522,7 +597,7 @@ async function gateSatisfied(tx: Tx, ctx: OrderCtx, step: StepDef) {
  * Opens every step whose dependencies are done, and completes data gates whose condition
  * holds, until nothing changes. Called after every action.
  */
-export async function advance(tx: Tx, ctx: OrderCtx) {
+export async function advance(tx: Tx, ctx: OrderCtx, sourceEventId: string) {
   if (isClosed(ctx.order)) return;
   // Components don't change while advancing, so a gate found unmet stays unmet
   const unmet = new Set<string>();
@@ -551,7 +626,7 @@ export async function advance(tx: Tx, ctx: OrderCtx) {
         }
         if (task && task.status !== 'WAITING') continue;
         if (!depsDone(ctx, step, productId)) continue;
-        await openTask(tx, ctx, step, productId, task ? 'REOPENED' : 'OPENED');
+        await openTask(tx, ctx, step, productId, task ? 'REOPENED' : 'OPENED', sourceEventId);
         changed = true;
       }
     }
@@ -570,13 +645,22 @@ async function peopleWithCapability(tx: Tx, ids: string[]) {
 }
 
 /** Checks named people: active, holding the slot's capability, and the slot's size rules. */
-export async function checkSlots(tx: Tx, slots: Map<Slot, string[]>, requireAll: boolean) {
+export async function checkSlots(
+  tx: Tx,
+  slots: Map<Slot, string[]>,
+  requireAll: boolean,
+  template?: Template,
+) {
   const list = SLOTS.map((slot) => ({ slot, employeeIds: slots.get(slot) ?? [] }));
-  const problems = slotProblems(list, { requireAll });
+  const problems = slotProblems(list, { requireAll, retiredSlots: template?.retiredSlots ?? [] });
   const caps = await peopleWithCapability(tx, [...new Set(list.flatMap((s) => s.employeeIds))]);
   for (const { slot, employeeIds } of list) {
     for (const id of employeeIds) {
-      if (!caps.some((c) => c.id === id && c.capability === SLOT_INFO[slot].capability)) {
+      if (
+        !caps.some(
+          (c) => c.id === id && canonicalCapability(c.capability) === SLOT_INFO[slot].capability,
+        )
+      ) {
         problems[slot] ??= `Everyone here must be active and able to be ${SLOT_INFO[slot].label}`;
       }
     }
@@ -622,7 +706,9 @@ export async function createOrder(db: Db, user: AuthUser, input: CreateInput) {
     for (const s of input.slots) slots.set(s.slot, s.employeeIds);
     // Whoever creates the order is its Marketing person unless the buyer names someone
     if ((slots.get('MARKETING') ?? []).length === 0) slots.set('MARKETING', [user.id]);
-    await checkSlots(tx, slots, true);
+    const template = CURRENT_TEMPLATE;
+    for (const slot of template.retiredSlots ?? []) slots.delete(slot);
+    await checkSlots(tx, slots, true, template);
     const defaultGates = await tx
       .select()
       .from(buyerSlotGates)
@@ -632,7 +718,6 @@ export async function createOrder(db: Db, user: AuthUser, input: CreateInput) {
       defaultGates.find((g) => g.slot === slot)?.gate ??
       'ALL';
 
-    const template = CURRENT_TEMPLATE;
     const [created] = await tx
       .insert(orders)
       .values({
@@ -655,13 +740,15 @@ export async function createOrder(db: Db, user: AuthUser, input: CreateInput) {
           ids.map((employeeId, ordinal) => ({ orderId, slot, employeeId, ordinal })),
         ),
       );
-    const gateRows = SLOTS.filter((s) => SLOT_INFO[s].hasGate).map((slot) => ({
+    const gateRows = SLOTS.filter(
+      (s) => SLOT_INFO[s].hasGate && !template.retiredSlots?.includes(s),
+    ).map((slot) => ({
       orderId,
       slot,
       gate: gateFor(slot),
     }));
     await tx.insert(orderSlotGates).values(gateRows);
-    await logEvent(tx, {
+    const sourceEventId = await logEvent(tx, {
       orderId,
       type: 'ORDER_CREATED',
       actorId: user.id,
@@ -676,7 +763,7 @@ export async function createOrder(db: Db, user: AuthUser, input: CreateInput) {
       },
     });
     const ctx = await loadCtx(tx, orderId, true);
-    await advance(tx, ctx);
+    await advance(tx, ctx, sourceEventId);
     return orderId;
   });
 }
@@ -783,7 +870,7 @@ export async function updateOrderSlot(
     }
     const next = new Map(ctx.slots);
     next.set(slot, input.employeeIds);
-    await checkSlots(tx, next, true);
+    await checkSlots(tx, next, true, ctx.template);
     await tx
       .delete(orderSlotPeople)
       .where(and(eq(orderSlotPeople.orderId, orderId), eq(orderSlotPeople.slot, slot)));
@@ -883,7 +970,7 @@ export async function replaceSlotPerson(
           eq(orderSlotPeople.employeeId, input.fromEmployeeId),
         ),
       );
-    await logEvent(tx, {
+    const sourceEventId = await logEvent(tx, {
       orderId,
       type: 'SLOT_PERSON_REPLACED',
       actorId: user.id,
@@ -896,11 +983,89 @@ export async function replaceSlotPerson(
     for (const t of fresh.tasks) {
       const step = stepOf(fresh.template, t.stepKey);
       if (t.status === 'OPEN' && step.kind === 'APPROVAL_CHAIN' && t.holderSlot === input.slot) {
-        await maybeFinishStage(tx, fresh, t, step, user.id);
+        await maybeFinishStage(tx, fresh, t, step, user.id, sourceEventId);
       }
     }
-    await advance(tx, fresh);
+    await advance(tx, fresh, sourceEventId);
   });
+}
+
+export function canPostMarketingUpdate(user: AuthUser, ctx: OrderCtx) {
+  return (
+    inSlot(ctx, 'MARKETING', user.id) && ctx.order.status === 'ACTIVE' && currentPhase(ctx) === 2
+  );
+}
+
+export async function postMarketingUpdate(
+  db: Db,
+  storage: StorageService,
+  user: AuthUser,
+  orderId: string,
+  input: z.output<typeof MarketingUpdate>,
+) {
+  function check(ctx: OrderCtx) {
+    if (!canSeeOrder(user, ctx)) throw notFound('Order');
+    if (!inSlot(ctx, 'MARKETING', user.id)) throw forbidden();
+    if (!canPostMarketingUpdate(user, ctx))
+      throw conflict('PHASE_CHANGED', 'Updates can only be posted during active Phase 2.');
+  }
+  check(await loadCtx(db, orderId));
+  const { files, discard } = await prepareFiles(
+    db,
+    storage,
+    user.id,
+    orderId,
+    input.attachmentUploadId
+      ? [{ uploadId: input.attachmentUploadId, kind: 'MARKETING_UPDATE' }]
+      : [],
+  );
+  try {
+    const file = files[0];
+    if (file && file.fileMime !== 'application/pdf')
+      throw badRequest('PDF_REQUIRED', 'Attach a PDF to this update.');
+    await db.transaction(async (tx) => {
+      const ctx = await loadCtx(tx, orderId, true);
+      check(ctx);
+      const audience = input.privateTo
+        ? await createAudience(tx, ctx, [], user.id, input.privateTo, await orderApprovers(tx, ctx))
+        : null;
+      const [event] = await tx
+        .insert(orderEvents)
+        .values({
+          orderId,
+          type: 'MARKETING_UPDATE',
+          actorId: user.id,
+          actingAs: 'MARKETING',
+          comment: input.comment,
+          audienceId: audience?.id,
+        })
+        .returning({ id: orderEvents.id });
+      if (file) {
+        await claimUploads(tx, files);
+        const { fileKey, fileName, fileSize, fileSha256, fileMime } = file;
+        await tx
+          .insert(marketingUpdateFiles)
+          .values({ eventId: event!.id, fileKey, fileName, fileSize, fileSha256, fileMime });
+      }
+      const recipients = [...new Set(audience?.notify)].filter((id) => id !== user.id);
+      if (audience && recipients.length)
+        await tx.insert(notices).values(
+          recipients.map((employeeId) => ({
+            employeeId,
+            orderId,
+            kind: 'PRIVATE_MESSAGE' as const,
+            title: 'Phase 2 Marketing update',
+            actorId: user.id,
+            comment: input.comment,
+            audienceId: audience.id,
+          })),
+        );
+    });
+  } catch (err) {
+    await discard();
+    throw err;
+  }
+  await removeUploadObjects(storage, files);
 }
 
 // ---- Acting on a task ----------------------------------------------------------------
@@ -930,20 +1095,102 @@ export async function act(
     user,
     seen,
     seen.tasks.find((t) => t.id === taskId)!,
-    input.action,
+    input,
   );
-  const { files, discard } = await prepareFiles(db, storage, user.id, found.orderId, input.uploads);
+  const uploadId = input.privateTo?.attachmentUploadId;
+  const { files: prepared, discard } = await prepareFiles(db, storage, user.id, found.orderId, [
+    ...input.uploads,
+    ...(input.batches ?? []).map((b) => ({ uploadId: b.uploadId, kind: 'BATCH_COA' as const })),
+    ...(uploadId ? [{ uploadId, kind: 'PRIVATE_ATTACHMENT' as const }] : []),
+  ]);
+  const files = prepared.filter(
+    (f): f is PreparedFile => f.kind !== 'PRIVATE_ATTACHMENT' && f.kind !== 'BATCH_COA',
+  );
+  const privateFile = prepared.find((f) => f.kind === 'PRIVATE_ATTACHMENT');
   try {
     await db.transaction(async (tx) => {
       const ctx = await loadCtx(tx, found.orderId, true);
       const task = ctx.tasks.find((t) => t.id === taskId)!;
-      await allowedAction(tx, user, ctx, task, input.action);
+      if (!canSeeOrder(user, ctx)) throw notFound('Task');
+      await allowedAction(tx, user, ctx, task, input);
       const step = stepOf(ctx.template, task.stepKey);
+      if (step.key === ctx.template.artworkPreparation?.parent && input.action === 'SUBMIT') {
+        const [pending] = await tx
+          .select({ id: artworkRequests.id })
+          .from(artworkRequests)
+          .where(
+            and(
+              eq(artworkRequests.orderId, ctx.order.id),
+              sql`${artworkRequests.state} <> 'ACCEPTED'`,
+            ),
+          )
+          .limit(1);
+        if (pending)
+          throw conflict(
+            'ARTWORK_PENDING',
+            'Accept every requested artwork set before sending the CBM.',
+          );
+      }
+      const handover = step.kind === 'TASK' && step.form === 'BATCHES';
+      if (handover || input.batches) {
+        const batches = input.batches ?? [];
+        const products = new Set(batches.map((b) => b.productId));
+        if (
+          !handover ||
+          !batches.length ||
+          products.size !== ctx.products.length ||
+          ctx.products.some((p) => !products.has(p.id))
+        )
+          throw badRequest('BATCHES_REQUIRED', 'Complete at least one batch for every product.');
+        const identities = batches.map((b) => JSON.stringify([b.productId, b.batchNo]));
+        if (new Set(identities).size !== identities.length)
+          throw badRequest('DUPLICATE_BATCH', 'List each product and batch only once.');
+        const copies = new Map(prepared.map((f) => [f.uploadId, f]));
+        for (const { uploadId, ...batch } of batches) {
+          const [doc] = await attachFiles(tx, [{ ...copies.get(uploadId)!, kind: 'COA' }], {
+            taskId,
+            orderId: ctx.order.id,
+            roundId: null,
+            userId: user.id,
+          });
+          await tx.insert(productionBatches).values({ ...batch, documentId: doc!.id });
+        }
+      }
       const actingAs = (task.holderTeam ?? task.holderSlot)!;
       // Looked up once: private messages tag them (D32), payment proofs notify them
       const needApprovers = !!input.privateTo || files.some((f) => f.kind === 'PAYMENT_PROOF');
       const approvers = needApprovers ? await orderApprovers(tx, ctx) : [];
-      const audience = await createAudience(tx, ctx, step, user.id, input, approvers);
+      const audience = await createAudience(
+        tx,
+        ctx,
+        stepActors(ctx, step),
+        user.id,
+        input.privateTo,
+        approvers,
+      );
+      if (audience && step.kind === 'TASK' && step.privateReviewer) {
+        // Do not widen a private audience silently or send work the reviewer cannot open.
+        for (const id of ctx.slots.get(step.privateReviewer) ?? []) {
+          if (audience.readers.has(id)) continue;
+          const membership = audience.readerTeams.length
+            ? await tx
+                .select({ team: teamMembers.team })
+                .from(teamMembers)
+                .where(
+                  and(
+                    eq(teamMembers.employeeId, id),
+                    inArray(teamMembers.team, audience.readerTeams),
+                  ),
+                )
+                .limit(1)
+            : [];
+          if (!membership.length)
+            throw badRequest(
+              'REVIEWER_NOT_SHARED',
+              `Share the private set with the order’s ${SLOT_INFO[step.privateReviewer].label} reviewer before submitting.`,
+            );
+        }
+      }
       const base: Base = {
         orderId: ctx.order.id,
         taskId: task.id,
@@ -952,6 +1199,31 @@ export async function act(
         actingAs,
         audienceId: audience?.id ?? null,
       };
+      if (privateFile && audience) {
+        await claimUploads(tx, [privateFile]);
+        const { fileKey, fileMime, fileName, fileSize, fileSha256 } = privateFile;
+        await tx.insert(privateAttachments).values({
+          audienceId: audience.id,
+          taskId,
+          fileKey,
+          fileMime,
+          fileName,
+          fileSize,
+          fileSha256,
+        });
+      }
+      const namedKinds =
+        step.kind === 'TASK' ? (step.docs?.filter((d) => d.namedSet).map((d) => d.kind) ?? []) : [];
+      for (const file of files) {
+        const name = input.uploads.find((u) => u.uploadId === file.uploadId)?.documentName;
+        if (namedKinds.includes(file.kind)) {
+          if (!name)
+            throw badRequest('DOCUMENT_NAME_REQUIRED', 'Name each draft shipping document.');
+          file.documentName = name;
+          file.setNumber = task.run;
+        } else if (name)
+          throw badRequest('DOCUMENT_NAME_UNEXPECTED', 'This step does not accept document names.');
+      }
       let attached = files.length === 0;
       const docsFor = (roundId: string | null) => {
         attached = true;
@@ -969,60 +1241,81 @@ export async function act(
           throw badRequest('DOC_NOT_EXPECTED', 'That document doesn’t belong to this step.');
       }
 
+      // Chosen under the order lock, not when the form opened or the request arrived.
+      const at = new Date();
+      let sourceEventId: string;
       switch (input.action) {
         case 'COMPLETE':
-          await completeTaskStep(tx, ctx, task, step, input, docsFor, base);
+          sourceEventId = await completeTaskStep(tx, ctx, task, step, input, docsFor, base, at);
           break;
         case 'SUBMIT':
         case 'CONFIRM':
         case 'RETURN':
-          await reviewAction(tx, ctx, task, step, input, docsFor, base);
+          sourceEventId = await reviewAction(tx, ctx, task, step, input, docsFor, base);
           break;
         case 'APPROVE':
         case 'REJECT':
-          await approvalAction(tx, ctx, task, step, input, docsFor, base, user.id);
+          sourceEventId = await approvalAction(
+            tx,
+            ctx,
+            task,
+            step,
+            input,
+            docsFor,
+            base,
+            user.id,
+            at,
+          );
           break;
         case 'LOG': {
-          const at = loggedDate(input.date);
           await completeTask(tx, ctx, task, step, user.id, at);
-          await logEvent(tx, {
+          sourceEventId = await logEvent(tx, {
             ...base,
             type: 'LOGGED',
+            at,
             comment: input.comment,
-            details: { date: input.date ?? null, title: step.title },
+            details: { date: localDay(at), title: step.title },
           });
           break;
         }
         case 'CHECKPOINT': {
           if (!input.shipmentStatus)
             throw badRequest('STATUS_REQUIRED', 'Choose the shipment status.');
-          loggedDate(input.date);
+          const date = localDay(at);
           const [cp] = await tx
             .insert(shipmentCheckpoints)
             .values({
               orderId: ctx.order.id,
               status: input.shipmentStatus,
               note: input.comment,
-              happenedOn: input.date ?? new Date().toISOString().slice(0, 10),
+              happenedOn: date,
+              loggedAt: at,
               loggedBy: user.id,
               audienceId: base.audienceId,
             })
             .returning({ id: shipmentCheckpoints.id });
-          await logEvent(tx, {
+          sourceEventId = await logEvent(tx, {
             ...base,
             type: 'CHECKPOINT',
+            at,
             comment: input.comment,
             details: {
               checkpointId: cp!.id,
               status: input.shipmentStatus,
-              date: input.date ?? null,
+              date,
             },
           });
           break;
         }
         case 'CLOSE':
-          await completeTask(tx, ctx, task, step, user.id);
-          await logEvent(tx, { ...base, type: 'CLOSED', comment: input.comment });
+          await completeTask(tx, ctx, task, step, user.id, at);
+          sourceEventId = await logEvent(tx, {
+            ...base,
+            type: 'CLOSED',
+            at,
+            comment: input.comment,
+            details: { date: localDay(at) },
+          });
           break;
       }
       // A file sent with an action that doesn't keep it (e.g. a confirm) would be lost
@@ -1057,13 +1350,13 @@ export async function act(
         await notify(approvers, 'PAYMENT_PROOF', `${DOC_KIND_LABEL.PAYMENT_PROOF} · ${step.title}`);
       }
       await tx.update(orders).set({ updatedAt: new Date() }).where(eq(orders.id, ctx.order.id));
-      await advance(tx, ctx);
+      await advance(tx, ctx, sourceEventId);
     });
   } catch (err) {
     await discard();
     throw err;
   }
-  await removeUploadObjects(storage, files);
+  await removeUploadObjects(storage, prepared);
 }
 
 /** Everyone who takes part in a step: every side or stage, and a rejection's reopened step */
@@ -1144,13 +1437,12 @@ async function orderApprovers(tx: Tx, ctx: OrderCtx) {
 async function createAudience(
   tx: Tx,
   ctx: OrderCtx,
-  step: StepDef,
+  actors: Actor[],
   writerId: string,
-  input: ActionInput,
+  tagged: ActionInput['privateTo'],
   orderApproverIds: string[],
 ) {
-  if (!input.privateTo) return null;
-  const tagged = input.privateTo;
+  if (!tagged) return null;
   if (tagged.employeeIds.length > 0) {
     const allowed = await tx
       .select({ id: employees.id })
@@ -1168,7 +1460,7 @@ async function createAudience(
   const taggedPeople = [...new Set([...tagged.employeeIds, ...approvers])];
   const people = new Set<string>([writerId]);
   const teams = new Set<Team>();
-  for (const a of stepActors(ctx, step)) {
+  for (const a of actors) {
     if ('team' in a) teams.add(a.team);
     else for (const id of ctx.slots.get(a.slot) ?? []) people.add(id);
   }
@@ -1196,16 +1488,10 @@ async function createAudience(
     : [];
   return {
     id: row!.id,
+    readers: new Set([...people, ...taggedPeople]),
+    readerTeams: [...new Set([...teams, ...tagged.teams])],
     notify: [...taggedPeople, ...inTaggedTeams.map((r) => r.id)],
   };
-}
-
-function loggedDate(date: string | undefined) {
-  try {
-    return instantForLocalDate(date);
-  } catch {
-    throw badRequest('DATE_IN_FUTURE', 'That date is in the future.');
-  }
 }
 
 /**
@@ -1231,9 +1517,7 @@ type Base = {
   /** Set when this action is a private message (D29) */
   audienceId: string | null;
 };
-type DocsFor = (
-  roundId: string | null,
-) => Promise<Array<{ id: string; kind: string; fileName: string }>>;
+type DocsFor = (roundId: string | null) => ReturnType<typeof attachFiles>;
 
 async function recordPayment(
   tx: Tx,
@@ -1243,25 +1527,24 @@ async function recordPayment(
   kind: 'ADVANCE' | 'BALANCE',
   userId: string,
   audienceId: string | null,
+  at: Date,
 ) {
   if (!input.payment) throw badRequest('PAYMENT_REQUIRED', 'Enter the payment details.');
-  loggedDate(input.payment.receivedOn);
+  const payment = { ...input.payment, receivedOn: localDay(at) };
   const [p] = await tx
     .insert(payments)
     .values({
       orderId: ctx.order.id,
       taskId: task.id,
       kind,
-      receivedOn: input.payment.receivedOn,
-      amount: input.payment.amount,
-      currency: input.payment.currency,
-      reference: input.payment.reference,
+      ...payment,
+      verifiedAt: at,
       verifiedBy: userId,
       comment: input.comment,
       audienceId,
     })
     .returning({ id: payments.id });
-  return p!.id;
+  return { paymentId: p!.id, payment };
 }
 
 async function completeTaskStep(
@@ -1272,6 +1555,7 @@ async function completeTaskStep(
   input: ActionInput,
   docsFor: DocsFor,
   base: Base,
+  at: Date,
 ) {
   if (step.kind !== 'TASK') throw new Error('unreachable');
   // Required documents: attached now, or kept from an earlier attempt at this task
@@ -1284,7 +1568,7 @@ async function completeTaskStep(
     if (
       d.required &&
       !docs.some((x) => x.kind === d.kind) &&
-      !earlier.some((x) => x.kind === d.kind)
+      (d.namedSet || !earlier.some((x) => x.kind === d.kind))
     ) {
       throw badRequest(
         'DOCUMENT_REQUIRED',
@@ -1333,7 +1617,12 @@ async function completeTaskStep(
     }
   }
   const details: Record<string, unknown> = {
-    documents: docs.map((d) => ({ id: d.id, kind: d.kind, fileName: d.fileName })),
+    documents: docs.map((d) => ({
+      id: d.id,
+      kind: d.kind,
+      fileName: d.fileName,
+      ...(d.documentName ? { documentName: d.documentName, setNumber: d.setNumber } : {}),
+    })),
   };
   if (step.form === 'PRODUCTS' && input.orderRef) {
     await setRef(tx, ctx, input.orderRef, base.actorId, base.actingAs);
@@ -1376,21 +1665,25 @@ async function completeTaskStep(
     details.products = names;
   }
   if (step.form === 'PAYMENT') {
-    details.paymentId = await recordPayment(
-      tx,
-      ctx,
-      task,
-      input,
-      step.paymentKind ?? 'ADVANCE',
-      base.actorId,
-      base.audienceId,
+    Object.assign(
+      details,
+      await recordPayment(
+        tx,
+        ctx,
+        task,
+        input,
+        step.paymentKind ?? 'ADVANCE',
+        base.actorId,
+        base.audienceId,
+        at,
+      ),
     );
-    details.payment = input.payment;
   }
-  await completeTask(tx, ctx, task, step, base.actorId);
-  await logEvent(tx, {
+  await completeTask(tx, ctx, task, step, base.actorId, at);
+  return logEvent(tx, {
     ...base,
     type: 'COMPLETED',
+    at,
     comment: input.comment,
     details: { ...details, title: step.title },
   });
@@ -1409,6 +1702,9 @@ async function reviewAction(
   const round = await currentRound(tx, task);
   if (input.action === 'SUBMIT') {
     const docs = await docsFor(round.id);
+    if (step.doc === 'CBM' && docs.length > 1) {
+      throw badRequest('ONE_CBM_REQUIRED', 'Submit one CBM file per revision.');
+    }
     const needsDoc = step.doc && step.startsWith === 'SUBMITTER';
     if (needsDoc && docs.length === 0) {
       throw badRequest('DOCUMENT_REQUIRED', 'Attach the document you are sending.');
@@ -1426,14 +1722,14 @@ async function reviewAction(
       })
       .where(eq(channelRounds.id, round.id));
     task.side = 'REVIEWER';
-    await handOver(tx, task, actorHolder(step.reviewer), 'SUBMITTED');
-    await logEvent(tx, {
+    const sourceEventId = await logEvent(tx, {
       ...base,
       type: 'SUBMITTED',
       comment: input.comment,
       details: { channel: step.channel, round: round.round, documents: docs },
     });
-    return;
+    await handOver(tx, task, actorHolder(step.reviewer), 'SUBMITTED', sourceEventId);
+    return sourceEventId;
   }
   if (input.action === 'CONFIRM') {
     await tx
@@ -1447,13 +1743,12 @@ async function reviewAction(
       })
       .where(eq(channelRounds.id, round.id));
     await completeTask(tx, ctx, task, step, base.actorId);
-    await logEvent(tx, {
+    return logEvent(tx, {
       ...base,
       type: 'CONFIRMED',
       comment: input.comment,
       details: { channel: step.channel, round: round.round },
     });
-    return;
   }
   // RETURN: a reason is required, and with several possible submitters, who gets it back
   if (!input.comment) throw badRequest('COMMENT_REQUIRED', 'Say what needs changing.');
@@ -1481,20 +1776,27 @@ async function reviewAction(
       returnedToTeam,
     })
     .where(eq(channelRounds.id, round.id));
-  await nextRound(tx, task, step.channel);
+  const next = await nextRound(tx, task, step.channel);
+  if (step.key === ctx.template.componentReview) {
+    await tx
+      .update(channelRounds)
+      .set({ revisionRows: round.revisionRows ?? {} })
+      .where(eq(channelRounds.id, next.id));
+  }
   task.side = 'SUBMITTER';
-  await handOver(tx, task, actorHolder(target), 'RETURNED');
-  await logEvent(tx, {
+  const sourceEventId = await logEvent(tx, {
     ...base,
     type: 'RETURNED',
     comment: input.comment,
     details: {
       channel: step.channel,
       round: round.round,
-      to: holderLabel(actorHolder(target)),
+      to: holderLabel(actorHolder(target), ctx.template),
       documents: docs,
     },
   });
+  await handOver(tx, task, actorHolder(target), 'RETURNED', sourceEventId);
+  return sourceEventId;
 }
 
 async function approvalAction(
@@ -1506,6 +1808,7 @@ async function approvalAction(
   docsFor: DocsFor,
   base: Base,
   userId: string,
+  at: Date,
 ) {
   if (step.kind !== 'APPROVAL_CHAIN') throw new Error('unreachable');
   const stage = step.stages.find((s) => s.key === task.side)!;
@@ -1514,16 +1817,19 @@ async function approvalAction(
   }
   const details: Record<string, unknown> = { stage: stage.key, run: task.run };
   if (input.action === 'APPROVE' && stage.form === 'PAYMENT') {
-    details.paymentId = await recordPayment(
-      tx,
-      ctx,
-      task,
-      input,
-      stage.paymentKind ?? 'BALANCE',
-      userId,
-      base.audienceId,
+    Object.assign(
+      details,
+      await recordPayment(
+        tx,
+        ctx,
+        task,
+        input,
+        stage.paymentKind ?? 'BALANCE',
+        userId,
+        base.audienceId,
+        at,
+      ),
     );
-    details.payment = input.payment;
   }
   details.documents = await docsFor(null);
   await tx.insert(approvalVotes).values({
@@ -1535,9 +1841,10 @@ async function approvalAction(
     comment: input.comment,
     audienceId: base.audienceId,
   });
-  await logEvent(tx, {
+  const sourceEventId = await logEvent(tx, {
     ...base,
     type: input.action === 'APPROVE' ? 'APPROVED' : 'REJECTED',
+    at,
     comment: input.comment,
     details,
   });
@@ -1547,7 +1854,7 @@ async function approvalAction(
       // Back to the first stage, as a new run (the payment check returns to Accounts, Q45)
       task.run += 1;
       task.side = step.stages[0]!.key;
-      await handOver(tx, task, actorHolder(step.stages[0]!.actor), 'RESTARTED');
+      await handOver(tx, task, actorHolder(step.stages[0]!.actor), 'RESTARTED', sourceEventId);
       await logEvent(tx, {
         orderId: ctx.order.id,
         type: 'CHAIN_RESTARTED',
@@ -1562,11 +1869,12 @@ async function approvalAction(
       const target = stepOf(ctx.template, step.onReject.reopen);
       const targetTask = taskOf(ctx, target.key, null)!;
       targetTask.status = 'WAITING';
-      await openTask(tx, ctx, target, null, 'RETURNED');
+      await openTask(tx, ctx, target, null, 'RETURNED', sourceEventId);
     }
-    return;
+    return sourceEventId;
   }
-  await maybeFinishStage(tx, ctx, task, step, userId);
+  await maybeFinishStage(tx, ctx, task, step, userId, sourceEventId);
+  return sourceEventId;
 }
 
 /** After a vote: is this stage complete (ALL / ANY), and if so move on or finish the chain. */
@@ -1576,6 +1884,7 @@ async function maybeFinishStage(
   task: TaskRow,
   step: StepDef,
   userId: string,
+  sourceEventId: string,
 ) {
   if (step.kind !== 'APPROVAL_CHAIN') return;
   const index = step.stages.findIndex((s) => s.key === task.side);
@@ -1606,7 +1915,7 @@ async function maybeFinishStage(
   const next = step.stages[index + 1];
   if (next) {
     task.side = next.key;
-    await handOver(tx, task, actorHolder(next.actor), 'NEXT_STAGE');
+    await handOver(tx, task, actorHolder(next.actor), 'NEXT_STAGE', sourceEventId);
     await logEvent(tx, {
       orderId: ctx.order.id,
       type: 'STAGE_PASSED',

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dayCount, heldClock, instantForLocalDate, localDay, sinceClock } from './clock.js';
+import { dayCount, heldClock, localDay, sinceClock } from './clock.js';
 
 const at = (s: string) => new Date(s);
 
@@ -37,12 +37,9 @@ describe('Trackers A and B: calendar days in India time (Q51)', () => {
     expect(sinceClock(null)).toBeNull();
   });
 
-  it('turns a logged date into a moment, refusing the future', () => {
-    const now = at('2026-10-10T06:00:00Z');
-    expect(instantForLocalDate(undefined, now)).toBe(now);
-    expect(instantForLocalDate(localDay(now), now)).toBe(now);
-    expect(instantForLocalDate('2026-10-03', now).toISOString()).toBe('2026-10-02T18:30:00.000Z');
-    expect(() => instantForLocalDate('2026-10-11', now)).toThrow();
+  it('changes the India day at 18:30 UTC', () => {
+    expect(localDay(at('2026-10-10T18:29:59.999Z'))).toBe('2026-10-10');
+    expect(localDay(at('2026-10-10T18:30:00.000Z'))).toBe('2026-10-11');
   });
 
   it('counts component days: running until the end date is filled in, then fixed (D27)', () => {

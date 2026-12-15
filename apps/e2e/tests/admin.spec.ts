@@ -36,7 +36,7 @@ test('Admin: a person in several teams, a buyer with its default chain and ALL/A
   await page.getByRole('combobox', { name: /^Marketing:/ }).click();
   await page.getByPlaceholder('Search by name').fill('Rohan');
   await page.getByRole('option', { name: /Rohan Kapoor/ }).click();
-  await page.getByRole('combobox', { name: /PI Head Approver: who must approve/ }).click();
+  await page.getByRole('combobox', { name: /PI Approver 2: who must approve/ }).click();
   await page.getByRole('option', { name: 'Any one of them is enough' }).click();
   await expectAccessible(page, 'buyer form');
   await page.getByRole('button', { name: 'Add buyer' }).click();

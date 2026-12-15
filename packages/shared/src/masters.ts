@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Email } from './auth.js';
-import { Capability, Gate, Slot, Team } from './people.js';
+import { canonicalCapability, Capability, Gate, Slot, Team } from './people.js';
 
 // ---- Common ----------------------------------------------------------------
 
@@ -72,7 +72,11 @@ export const EmployeeCreate = z
     email: Email,
     employeeCode: EmployeeCode.optional().default(null),
     teams: z.array(Team).max(10).default([]),
-    capabilities: z.array(Capability).max(10).default([]),
+    capabilities: z
+      .array(Capability)
+      .max(10)
+      .default([])
+      .transform((caps) => [...new Set(caps.map(canonicalCapability))]),
   })
   .refine((v) => v.teams.length + v.capabilities.length > 0, {
     path: ['teams'],
@@ -86,7 +90,11 @@ export const EmployeeUpdate = z
     email: Email,
     employeeCode: EmployeeCode.optional().default(null),
     teams: z.array(Team).max(10).default([]),
-    capabilities: z.array(Capability).max(10).default([]),
+    capabilities: z
+      .array(Capability)
+      .max(10)
+      .default([])
+      .transform((caps) => [...new Set(caps.map(canonicalCapability))]),
     isActive: z.boolean(),
   })
   .refine((v) => v.teams.length + v.capabilities.length > 0, {

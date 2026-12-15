@@ -31,16 +31,6 @@ export function sinceClock(since: Date | null, now = new Date()) {
   };
 }
 
-/**
- * The moment a logged date stands for: now when it's today, otherwise the start of that day
- * in India time. Refuses future dates.
- */
-export function instantForLocalDate(day: string | undefined, now = new Date()): Date {
-  if (!day || day === localDay(now)) return now;
-  if (day > localDay(now)) throw new RangeError('future');
-  return new Date(`${day}T00:00:00+05:30`);
-}
-
 export interface Interval {
   startedAt: Date;
   endedAt: Date | null;

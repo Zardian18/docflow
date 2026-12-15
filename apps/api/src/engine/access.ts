@@ -43,6 +43,28 @@ export const isApprover = (user: Pick<AuthUser, 'id' | 'capabilities'>, ctx: Ord
 export const hasApproverRole = (user: Pick<AuthUser, 'capabilities'>) =>
   user.capabilities.includes('APPROVER') || user.capabilities.includes('HEAD_APPROVER');
 
+/** Narrow exception: artwork has no blanket administrative or order-reader access. */
+export function seesArtwork(user: AuthUser, ctx: OrderCtx) {
+  const cycle = ctx.template.artworkPreparation;
+  return (
+    !!cycle &&
+    (inSlot(ctx, cycle.creator, user.id) ||
+      user.teams.includes(cycle.design) ||
+      user.teams.includes(cycle.review) ||
+      isApprover(user, ctx))
+  );
+}
+
+export function artworkNeedsSubmission(user: AuthUser, ctx: OrderCtx) {
+  const cycle = ctx.template.artworkPreparation;
+  return (
+    !!cycle &&
+    !isApprover(user, ctx) &&
+    !inSlot(ctx, cycle.creator, user.id) &&
+    !user.teams.includes(cycle.design)
+  );
+}
+
 /** A private message's members, as stored (D29) */
 export interface AudienceMembers {
   employeeIds: string[];
@@ -122,6 +144,7 @@ export function canSeeDoc(
   if (isApprover(user, ctx)) return true;
   // Admin opens everything except the kinds kept to their teams and the approvers (D30: POs)
   if (user.capabilities.includes('ADMIN')) return !ctx.template.docsHiddenFromAdmin.includes(kind);
+  if (kind === 'COA' && inSlot(ctx, 'MARKETING', user.id)) return true;
   // Named people open every document, except the kinds kept to their teams (D29)
   if (isNamed(user, ctx) && !ctx.template.docsByAccessOnly.includes(kind)) return true;
   const allowed = ctx.template.docAccess[kind];
@@ -129,11 +152,21 @@ export function canSeeDoc(
 }
 
 /** Materials edits the component tables from production start until hand-over (C2) */
-export function canEditComponents(user: Pick<AuthUser, 'teams'>, ctx: OrderCtx) {
+export function canEditComponents(
+  user: Pick<AuthUser, 'teams'> & Partial<Pick<AuthUser, 'capabilities'>>,
+  ctx: OrderCtx,
+) {
   if (ctx.order.status !== 'ACTIVE' || !ctx.order.productionStartedAt) return false;
   const until = ctx.tasks.find((t) => t.stepKey === ctx.template.componentsEditableUntil);
+  if (
+    ctx.template.componentReview &&
+    ctx.tasks.some((t) => t.stepKey === ctx.template.componentReview && t.openedAt)
+  )
+    return false;
   if (until?.status === 'DONE') return false;
-  return user.teams.includes('MATERIALS');
+  return (
+    user.teams.includes('MATERIALS') || hasApproverRole({ capabilities: user.capabilities ?? [] })
+  );
 }
 
 /** The component tables: every team that can see the order in Phase 2+, named people, Admin */

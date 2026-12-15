@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SlotInput } from './masters.js';
+import { Phase3Tracker } from './phase3.js';
 import { Gate, Slot, Team } from './people.js';
 import { Channel, DocKind, ShipmentStatus, Tag } from './template.js';
 
@@ -80,6 +81,7 @@ export const OrderSummary = z.object({
   phase: z.number().int().min(1).max(3),
   /** Titles of the steps open right now */
   current: z.array(z.string()),
+  phase3Tracker: Phase3Tracker.nullable(),
   trackerA: Clock,
   trackerB: Clock,
   createdAt: Instant,
@@ -113,6 +115,8 @@ export type OrderListQuery = z.input<typeof OrderListQuery>;
 export const ReviewDoc = z.object({
   id: z.uuid(),
   kind: DocKind,
+  documentName: z.string().nullish(),
+  setNumber: z.number().int().positive().nullish(),
   fileName: z.string(),
   fileMime: z.string(),
 });
@@ -142,13 +146,18 @@ export const TaskView = z.object({
   /** What the signed-in person can do on it now */
   actions: z.array(z.string()),
   /** The latest version of each document this step is about, that this person may open */
+  coverToken: z.string().nullable(),
+  incomingComment: z.string().nullable(),
   reviewDocs: z.array(ReviewDoc),
 });
 export type TaskView = z.infer<typeof TaskView>;
 
 export const OrderDocument = z.object({
+  isFinalCbm: z.boolean(),
   id: z.uuid(),
   kind: DocKind,
+  documentName: z.string().nullish(),
+  setNumber: z.number().int().positive().nullish(),
   fileName: z.string(),
   fileMime: z.string(),
   fileSize: z.number().int(),
@@ -249,8 +258,10 @@ export const OrderDetail = OrderSummary.extend({
   canEditComponents: z.boolean(),
   canCancel: z.boolean(),
   canSeeComponents: z.boolean(),
+  canSeeArtwork: z.boolean().default(false),
   /** The Creator (and Marketing, Admin) can change the order number (D27) */
   canRename: z.boolean(),
+  canPostMarketingUpdate: z.boolean(),
   /** Approval slots Marketing can still change for this order: their stage hasn't started */
   editableSlots: z.array(Slot),
   /** Phases this person sees only as one line (D29: Phase 2 for Marketing alone) */
@@ -277,7 +288,6 @@ export const TaskAction = z.enum(TASK_ACTIONS);
 export type TaskAction = z.infer<typeof TaskAction>;
 
 export const PaymentInput = z.object({
-  receivedOn: LocalDate,
   amount: z
     .string()
     .trim()
@@ -299,18 +309,61 @@ export type PaymentInput = z.input<typeof PaymentInput>;
  * approvers and Head Approvers, the writer, whoever the step goes to, and Admin.
  */
 export const PrivateTo = z.object({
+  attachmentUploadId: z.uuid().optional(),
   employeeIds: z.array(z.uuid()).max(50).default([]),
   teams: z.array(Team).max(6).default([]),
 });
 export type PrivateTo = z.input<typeof PrivateTo>;
 
+export const MarketingUpdate = z.strictObject({
+  attachmentUploadId: z.uuid().optional(),
+  privateTo: PrivateTo.omit({ attachmentUploadId: true }).strict().optional(),
+  comment: z.string().trim().min(1).max(4000),
+});
+export type MarketingUpdate = z.input<typeof MarketingUpdate>;
+
 /** One body for every task action; the engine checks which fields each step needs. */
+const batchText = z.string().trim().min(1).max(200);
+const positiveDecimal = z
+  .string()
+  .trim()
+  .regex(/^\d+(?:\.\d+)?$/)
+  .max(32)
+  .refine((v) => Number(v) > 0, 'Must be positive');
+export const ProductionBatch = z.object({
+  productId: z.uuid(),
+  batchNo: batchText,
+  manufacturer: batchText,
+  expiry: LocalDate,
+  packedKg: positiveDecimal,
+  quantity: positiveDecimal,
+  unit: batchText,
+  coaText: z.string().trim().min(1).max(2000),
+  uploadId: z.uuid(),
+});
+export type ProductionBatch = z.infer<typeof ProductionBatch>;
+export const ProductionDetail = ProductionBatch.omit({ uploadId: true }).extend({
+  orderId: z.uuid(),
+  orderRef: z.string(),
+  productName: z.string(),
+  documentId: z.uuid(),
+  fileName: z.string(),
+  fileMime: z.string(),
+});
 export const TaskActionRequest = z.object({
+  coverToken: z.string().min(1).max(4096).optional(),
+  batches: z.array(ProductionBatch).min(1).optional(),
   action: TaskAction,
   comment: Comment,
   /** Files uploaded first with /uploads/presign, attached as documents of these kinds */
   uploads: z
-    .array(z.object({ uploadId: z.uuid(), kind: DocKind }))
+    .array(
+      z.object({
+        uploadId: z.uuid(),
+        kind: DocKind,
+        documentName: z.string().trim().min(1).max(160).optional(),
+      }),
+    )
     .max(10)
     .default([]),
   /** The PI task: the order's products, in order */
@@ -318,8 +371,6 @@ export const TaskActionRequest = z.object({
   /** The PI task: the order number, changed to match the PI (D27) */
   orderRef: OrderRef.optional(),
   payment: PaymentInput.optional(),
-  /** Status logs and checkpoints: when it happened (defaults to today) */
-  date: LocalDate.optional(),
   /** Production QA returns: which team gets it back */
   toTeam: Team.optional(),
   shipmentStatus: ShipmentStatus.optional(),
@@ -359,6 +410,7 @@ export const ReplaceSlotPersonRequest = z.object({
 // ---- Dashboards (Q8, Q53, Q54) ----------------------------------------------------
 
 export const WorkItem = z.object({
+  phase3Tracker: Phase3Tracker.nullable(),
   taskId: z.uuid(),
   orderId: z.uuid(),
   orderRef: z.string(),
@@ -368,7 +420,8 @@ export const WorkItem = z.object({
   phase: z.number().int(),
   productName: z.string().nullable(),
   tag: Tag.nullable(),
-  /** The team or slot this sits with you as */
+  cover: z.boolean(),
+  /** The original team or slot holding the task */
   as: z.object({ team: Team.nullable(), slot: Slot.nullable(), label: z.string() }),
   waitingSince: Instant,
   held: Clock,
@@ -383,7 +436,7 @@ export type WorkItem = z.infer<typeof WorkItem>;
 export const WORK_SORTS = ['waiting', 'held', 'order', 'buyer', 'trackerA', 'trackerB'] as const;
 export const WorkQuery = z.object({
   /** A team, or "NAMED" for slot work; all when absent */
-  tab: z.union([Team, z.literal('NAMED')]).optional(),
+  tab: z.union([Team, z.literal('NAMED'), z.literal('COVER')]).optional(),
   buyerId: z.uuid().optional(),
   stepKey: z.string().max(60).optional(),
   tag: Tag.optional(),
@@ -396,10 +449,16 @@ export const WorkQuery = z.object({
 });
 export type WorkQuery = z.input<typeof WorkQuery>;
 
-/** Something shared with this person, shown on My Work until marked read (D29) */
+export const PrivateAttachment = z.object({ id: z.uuid(), fileName: z.string() });
+export type PrivateAttachment = z.infer<typeof PrivateAttachment>;
+
+/** Private messages stay available after the recipient opens them. */
 export const Notice = z.object({
+  phase3Tracker: Phase3Tracker.nullable(),
+  attachment: PrivateAttachment.nullable(),
   id: z.uuid(),
   kind: z.enum(['PRIVATE_MESSAGE', 'PAYMENT_PROOF']),
+  unread: z.boolean(),
   orderId: z.uuid(),
   orderRef: z.string(),
   buyerName: z.string(),
@@ -412,11 +471,25 @@ export const Notice = z.object({
 export type Notice = z.infer<typeof Notice>;
 
 export const WorkResponse = z.object({
+  viewerId: z.uuid(),
+  /** Open holder intervals for the authenticated actor, independent of display filters. */
+  assignmentIds: z.array(z.uuid()),
+  reminders: z.array(
+    z.object({
+      id: z.uuid(),
+      taskId: z.uuid(),
+      orderId: z.uuid(),
+      orderRef: z.string(),
+      title: z.string(),
+      productName: z.string().nullable(),
+      waitingSince: Instant,
+    }),
+  ),
   items: z.array(WorkItem),
   /** Counts per tab, unfiltered */
   tabs: z.array(z.object({ tab: z.string(), label: z.string(), count: z.number().int() })),
   buyers: z.array(z.object({ id: z.uuid(), name: z.string() })),
-  /** Unread messages and files shared with this person (D29) */
+  /** Accessible private messages and unread payment proof notices. */
   notices: z.array(Notice),
 });
 export type WorkResponse = z.infer<typeof WorkResponse>;
@@ -510,7 +583,14 @@ export const Component = z.object({
   missing: z.array(z.enum(COMPONENT_FIELDS)),
   /** The latest PO for this component, when this person may open it (D29) */
   po: z
-    .object({ id: z.uuid(), kind: DocKind, fileName: z.string(), fileMime: z.string() })
+    .object({
+      id: z.uuid(),
+      kind: DocKind,
+      documentName: z.string().nullish(),
+      setNumber: z.number().int().positive().nullish(),
+      fileName: z.string(),
+      fileMime: z.string(),
+    })
     .nullable(),
   hasPo: z.boolean(),
   /** The latest reason Materials gave for a change to this row (D28) */
@@ -526,8 +606,9 @@ export const ComponentInput = z.object({
   poQuantity: OptText(60).optional(),
   orderQuantity: OptText(60).optional(),
   poDate: OptDate.optional(),
-  dispatchDate: OptDate.optional(),
-  deliverDate: OptDate.optional(),
+  /** Record a missing milestone with the server’s India date. Never redates an existing one. */
+  markDispatched: z.boolean().optional(),
+  markDelivered: z.boolean().optional(),
   lrDetails: OptText(200).optional(),
   challanNo: OptText(80).optional(),
   tridentRemark: OptText(1000).optional(),
@@ -537,15 +618,35 @@ export const ComponentInput = z.object({
 });
 export type ComponentInput = z.input<typeof ComponentInput>;
 
+const ProductTables = z.array(
+  z.object({
+    id: z.uuid(),
+    name: z.string(),
+    position: z.number().int(),
+    components: z.array(Component),
+    delivered: z.number().int(),
+    total: z.number().int(),
+  }),
+);
 export const ComponentTables = z.object({
-  products: z.array(
+  products: ProductTables,
+  frozenAt: Instant.nullable(),
+  reworkDays: z.number().int().nullable(),
+  revisions: z.array(
     z.object({
       id: z.uuid(),
-      name: z.string(),
-      position: z.number().int(),
-      components: z.array(Component),
-      delivered: z.number().int(),
-      total: z.number().int(),
+      number: z.number().int(),
+      team: Team,
+      reason: z.string().nullable(),
+      rejectedAt: Instant,
+      submittedAt: Instant.nullable(),
+      decidedAt: Instant.nullable(),
+      acceptedAt: Instant.nullable(),
+      decision: z.enum(['RETURNED', 'CONFIRMED']).nullable(),
+      fixDays: z.number().int().nullable(),
+      totalDays: z.number().int().nullable(),
+      editable: z.boolean(),
+      products: ProductTables,
     }),
   ),
   editable: z.boolean(),
@@ -568,6 +669,7 @@ export type ComponentChange = z.infer<typeof ComponentChange>;
 // ---- Timeline (brief, cross-cutting 5) ---------------------------------------------
 
 export const OrderEvent = z.object({
+  attachment: PrivateAttachment.nullable(),
   id: z.uuid(),
   type: z.string(),
   stepKey: z.string().nullable(),

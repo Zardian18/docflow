@@ -44,8 +44,8 @@ export const PEOPLE: Person[] = [
   { key: 'rahul', name: 'Rahul Mehra', capabilities: ['CREATOR'] },
   { key: 'priya', name: 'Priya Shah', capabilities: ['APPROVER'] },
   { key: 'arjun', name: 'Arjun Nair', capabilities: ['APPROVER'] },
-  { key: 'vikram', name: 'Vikram Malhotra', capabilities: ['HEAD_APPROVER'] },
-  { key: 'meera', name: 'Meera Kulkarni', capabilities: ['HEAD_APPROVER'] },
+  { key: 'vikram', name: 'Vikram Malhotra', capabilities: ['APPROVER'] },
+  { key: 'meera', name: 'Meera Kulkarni', capabilities: ['APPROVER'] },
   { key: 'dev', name: 'Dev Iyer', teams: ['REGULATION', 'PRODUCTION'] },
   { key: 'lina', name: 'Lina Fernandes', teams: ['REGULATION'] },
   { key: 'kabir', name: 'Kabir Singh', teams: ['MATERIALS'] },
@@ -66,8 +66,6 @@ const TPE_CHAIN: Chain = [
   ['PI_HEAD', ['vikram'], 'ALL'],
   ['PAY_APPROVER', ['arjun']],
   ['PAY_HEAD', ['vikram', 'meera'], 'ANY'],
-  ['BOL_APPROVER', ['priya']],
-  ['BOL_HEAD', ['vikram', 'meera'], 'ALL'],
 ];
 const THC_CHAIN: Chain = [
   ['MARKETING', ['nisha']],
@@ -76,8 +74,6 @@ const THC_CHAIN: Chain = [
   ['PI_HEAD', ['meera'], 'ALL'],
   ['PAY_APPROVER', ['priya']],
   ['PAY_HEAD', ['meera'], 'ALL'],
-  ['BOL_APPROVER', ['arjun']],
-  ['BOL_HEAD', ['vikram', 'meera'], 'ANY'],
 ];
 
 /** The buyer is the company the order is for, with its own default chain (D27) */
@@ -449,7 +445,6 @@ async function runScenarios(
   type O = Awaited<ReturnType<typeof order>>;
 
   const payment = (amount: string, currency = 'INR') => ({
-    receivedOn: daysAgo(0),
     amount,
     currency,
     reference: `TT-${amount.slice(0, 4)}`,
@@ -526,10 +521,10 @@ async function runScenarios(
    * Challan No. and LR Details. Each date gets its own day on the timeline.
    */
   function tables(o: O, rows: Rows) {
-    const parts = new Map<string, { id: string; input: Record<string, string | null> }>();
+    const parts = new Map<string, { id: string; input: ComponentInput }>();
     const of = (p: { name: string }, kind: Row[1]) =>
       (rows[p.name] ?? []).filter((r) => r[1] === kind);
-    const save = async (key: string, patch: Record<string, string | null>) => {
+    const save = async (key: string, patch: Partial<ComponentInput>) => {
       const part = parts.get(key)!;
       part.input = { ...part.input, ...patch };
       await updateComponent(db, users.kabir!, part.id, ComponentInput.parse(part.input));
@@ -563,14 +558,14 @@ async function runScenarios(
         for (const [name, , po, made] of rows[p.name] ?? []) {
           await o.mark(0.6);
           await save(`${p.name}|${name}`, {
-            dispatchDate: daysAgo(0),
+            markDispatched: true,
             lrDetails: `LR-${Math.floor(10000 + Math.random() * 89999)}`,
             challanNo: `CH-${Math.floor(1000 + Math.random() * 8999)}`,
           });
           if (!deliver(name)) continue;
           await o.mark(1.2);
           await save(`${p.name}|${name}`, {
-            deliverDate: daysAgo(0),
+            markDelivered: true,
             orderQuantity: made,
             tnsRemark: made !== po ? 'Run within ±2%' : null,
           });
@@ -668,6 +663,22 @@ async function runScenarios(
       comment: 'Replaced damaged cartons',
     });
     await o.step(1, 'farhan', 'production_qa', { action: 'CONFIRM', comment: 'Materials fine' });
+    const batches: NonNullable<TaskActionRequest['batches']> = [];
+    for (const p of products) {
+      const batchNo = `DEMO-${batches.length + 1}`;
+      batches.push({
+        productId: p.id,
+        batchNo,
+        manufacturer: 'Demo Manufacturing',
+        expiry: '2029-08-31',
+        packedKg: '42.5',
+        quantity: '100',
+        unit: 'cartons',
+        coaText: `Released for shipment: ${p.name}`,
+        uploadId: (await file('farhan', 'COA', `COA_${batchNo}.pdf`)).uploadId,
+      });
+    }
+    await o.step(0, 'farhan', 'production_handover', { action: 'COMPLETE', batches });
   }
 
   const ROWS = {
@@ -743,7 +754,17 @@ async function runScenarios(
     {
       const o = await order('qa', 'kenya', 'Tablets, urgent', 34);
       await phase1(o, TPE, ['Paracetamol 500mg Tablets']);
-      await phase2(o, ROWS, 'qa');
+      await phase2(
+        o,
+        {
+          ...ROWS,
+          'Paracetamol 500mg Tablets': [
+            ...ROWS['Paracetamol 500mg Tablets']!,
+            ['Shipping label', 'PACKAGING', '5,000', '5,100'],
+          ],
+        },
+        'qa',
+      );
       made.push(o);
     }
     // 7. Phase 3: payment check restarted after a short payment
@@ -780,7 +801,7 @@ async function runScenarios(
       await o.step(0.5, 'rohan', 'payment_check', { action: 'APPROVE' });
       made.push(o);
     }
-    // 8. Phase 3: at sea; the buyer asked for the BL, now with the Head Approvers
+    // 8. Phase 3: at sea; Logistics is preparing the requested draft shipping documents
     {
       const o = await order('bol', 'gulf', 'ORS sachets', 60);
       await phase1(o, THC, ['ORS Sachets']);
@@ -810,18 +831,11 @@ async function runScenarios(
       });
       await o.step(2, 'imran', 'bol_requested', {
         action: 'LOG',
-        comment: 'Buyer emailed for the BL',
+        comment: 'Buyer requested draft shipping documents',
       });
-      await o.step(0.5, 'imran', 'bol', {
-        action: 'COMPLETE',
-        uploads: [await file('imran', 'BOL', 'Bill_of_Lading.pdf')],
-      });
-      await o.step(0.5, 'tara', 'bol_approval', { action: 'APPROVE' });
-      await o.step(0.5, 'nisha', 'bol_approval', { action: 'APPROVE' });
-      await o.step(0.5, 'arjun', 'bol_approval', { action: 'APPROVE' });
       made.push(o);
     }
-    // 9. No Action Needed: BL sent, still at sea
+    // 9. No Action Needed: shipping documents sent, still at sea
     // 10. Done
     for (const [key, buyerKey, startDays, close] of [
       ['sent', 'kenya', 75, false],
@@ -851,11 +865,22 @@ async function runScenarios(
       await o.step(4, 'imran', 'bol_requested', { action: 'LOG' });
       await o.step(0.5, 'imran', 'bol', {
         action: 'COMPLETE',
-        uploads: [await file('imran', 'BOL', 'Bill_of_Lading.pdf')],
+        uploads: [
+          {
+            ...(await file('imran', 'SHIPPING_DRAFT', 'carrier.pdf')),
+            documentName: 'Carrier draft',
+          },
+          {
+            ...(await file('imran', 'SHIPPING_DRAFT', 'packing.pdf')),
+            documentName: 'Packing list',
+          },
+        ],
       });
-      for (const who of ['pooja', 'rohan', 'priya', 'vikram', 'meera'])
-        await o.step(0.5, who, 'bol_approval', { action: 'APPROVE' });
-      await o.step(0.5, 'imran', 'bol_sent', { action: 'LOG', comment: 'Couriered original BL' });
+      await o.step(0.5, 'rohan', 'bol_approval', { action: 'APPROVE' });
+      await o.step(0.5, 'imran', 'bol_sent', {
+        action: 'LOG',
+        comment: 'Sent approved shipping documents',
+      });
       await o.step(3, 'imran', 'tracking', {
         action: 'CHECKPOINT',
         shipmentStatus: 'AT_PORT',
@@ -1186,6 +1211,13 @@ async function spreadOverDays(
     await tx.execute(
       sql`update payments set received_on = (verified_at at time zone 'Asia/Kolkata')::date where order_id = ${orderId}`,
     );
+    // Keep synthetic History payloads aligned to the demo’s virtual UTC instants.
+    await tx.execute(sql`
+      update order_events set details = jsonb_set(details, '{date}', to_jsonb(to_char(created_at at time zone 'Asia/Kolkata', 'YYYY-MM-DD')))
+       where order_id = ${orderId} and type in ('LOGGED', 'CHECKPOINT', 'CLOSED') and details ? 'date'`);
+    await tx.execute(sql`
+      update order_events set details = jsonb_set(details, '{payment,receivedOn}', to_jsonb(to_char(created_at at time zone 'Asia/Kolkata', 'YYYY-MM-DD')))
+       where order_id = ${orderId} and details ? 'payment'`);
     await tx.execute(sql`alter table order_events enable trigger order_events_no_update_or_delete`);
   });
 }

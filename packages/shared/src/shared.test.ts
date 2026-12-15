@@ -69,7 +69,38 @@ describe('workflow templates', () => {
       { kind: 'PI_NO_RATES', required: true },
     ]);
     expect(step('advance_requested').after).toEqual(['pi_no_rates']);
-    expect(CURRENT_TEMPLATE).toBe(EXPORT_ORDER_V4);
+    expect(CURRENT_TEMPLATE.version).toBe(9);
+    for (const key of ['pi_approval', 'payment_check']) {
+      const stageTitles = (t: typeof CURRENT_TEMPLATE) => {
+        const step = t.steps.find((s) => s.key === key);
+        return step?.kind === 'APPROVAL_CHAIN' ? step.stages.slice(-2).map((s) => s.title) : [];
+      };
+      expect(stageTitles(CURRENT_TEMPLATE)).toEqual(['Approver 1', 'Approver 2']);
+      expect(stageTitles(TEMPLATES.find((t) => t.version === 7)!)).toEqual([
+        'Approver',
+        'Head Approver',
+      ]);
+    }
+    const shippingStages = (t: Template) => {
+      const step = t.steps.find((s) => s.key === 'bol_approval');
+      return step?.kind === 'APPROVAL_CHAIN' ? step.stages.map((s) => s.actor) : [];
+    };
+    expect(shippingStages(CURRENT_TEMPLATE)).toEqual([{ slot: 'MARKETING' }]);
+    expect(shippingStages(TEMPLATES.find((t) => t.version === 6)!)).toHaveLength(4);
+    expect(CURRENT_TEMPLATE.steps.find((s) => s.key === 'production_handover')).toMatchObject({
+      phase: 2,
+      actor: { team: 'PRODUCTION' },
+      after: ['production_qa'],
+      form: 'BATCHES',
+    });
+    expect(CURRENT_TEMPLATE.steps.find((s) => s.key === 'container')?.after).toEqual([
+      'production_handover',
+    ]);
+    expect(
+      TEMPLATES.find((t) => t.version === 5)?.steps.find((s) => s.key === 'container')?.after,
+    ).toEqual(['production_qa']);
+    expect(CURRENT_TEMPLATE.componentReview).toBe('production_qa');
+    expect(EXPORT_ORDER_V4.componentReview).toBeUndefined();
     // Older versions stay as they were for the orders pinned to them
     const v3pi = EXPORT_ORDER_V3.steps.find((s) => s.key === 'pi')!;
     expect(v3pi.kind === 'TASK' && v3pi.docs?.map((d) => d.kind)).toEqual([

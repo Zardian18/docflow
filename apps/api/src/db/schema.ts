@@ -15,7 +15,17 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { CAPABILITIES, CHANNELS, DOC_KINDS, GATES, SLOTS, TAGS, TEAMS } from '@docflow/shared';
+import {
+  type Component,
+  type ComponentField,
+  CAPABILITIES,
+  CHANNELS,
+  DOC_KINDS,
+  GATES,
+  SLOTS,
+  TAGS,
+  TEAMS,
+} from '@docflow/shared';
 
 const id = () =>
   uuid('id')
@@ -319,6 +329,7 @@ export const tasks = pgTable(
     run: integer('run').notNull().default(1),
     holderTeam: teamEnum('holder_team'),
     holderSlot: slotEnum('holder_slot'),
+    incomingEventId: uuid('incoming_event_id').references(() => orderEvents.id),
     openedAt: timestamp('opened_at', { withTimezone: true }),
     doneAt: timestamp('done_at', { withTimezone: true }),
     doneBy: uuid('done_by').references(() => employees.id),
@@ -391,6 +402,21 @@ export const audiences = pgTable(
   },
   (t) => [index('audiences_order_idx').on(t.orderId)],
 );
+
+/** A message attachment is not a workflow document. One audience is created per private action. */
+export const privateAttachments = pgTable('private_attachments', {
+  audienceId: uuid('audience_id')
+    .primaryKey()
+    .references(() => audiences.id, { onDelete: 'cascade' }),
+  taskId: uuid('task_id')
+    .notNull()
+    .references(() => tasks.id),
+  fileKey: text('file_key').notNull(),
+  fileName: text('file_name').notNull(),
+  fileMime: text('file_mime').notNull(),
+  fileSize: integer('file_size').notNull(),
+  fileSha256: text('file_sha256').notNull(),
+});
 
 export const audienceMembers = pgTable(
   'audience_members',
@@ -483,6 +509,15 @@ export const channelRounds = pgTable(
     verdictAt: timestamp('verdict_at', { withTimezone: true }),
     verdictComment: text('verdict_comment'),
     verdictAudienceId: uuid('verdict_audience_id').references(() => audiences.id),
+    // Copy-on-write overlay on the order’s frozen original. NULL for non-revision rounds.
+    revisionRows: jsonb('revision_rows').$type<
+      Record<
+        string,
+        Partial<Pick<Component, ComponentField | 'updatedAt' | 'note'>> & {
+          noteAudienceId?: string | null;
+        }
+      >
+    >(),
     // Production QA: which team the work went back to
     returnedToTeam: teamEnum('returned_to_team'),
   },
@@ -509,6 +544,8 @@ export const documents = pgTable(
     }),
     audienceId: uuid('audience_id').references(() => audiences.id),
     kind: docKindEnum('kind').notNull(),
+    documentName: text('document_name'),
+    setNumber: integer('set_number'),
     fileKey: text('file_key').notNull(),
     fileName: text('file_name').notNull(),
     fileMime: text('file_mime').notNull(),
@@ -597,6 +634,7 @@ export const componentChanges = pgTable(
     actorId: uuid('actor_id')
       .notNull()
       .references(() => employees.id),
+    revisionRoundId: uuid('revision_round_id').references(() => channelRounds.id),
     field: text('field').notNull(),
     oldValue: text('old_value'),
     newValue: text('new_value'),
@@ -652,3 +690,78 @@ export const orderEvents = pgTable(
   },
   (t) => [index('order_events_order_idx').on(t.orderId, t.createdAt)],
 );
+
+/** One immutable PDF per order-level Marketing event, never a workflow deliverable. */
+export const marketingUpdateFiles = pgTable('marketing_update_files', {
+  eventId: uuid('event_id')
+    .primaryKey()
+    .references(() => orderEvents.id, { onDelete: 'cascade' }),
+  fileKey: text('file_key').notNull(),
+  fileName: text('file_name').notNull(),
+  fileMime: text('file_mime').notNull(),
+  fileSize: integer('file_size').notNull(),
+  fileSha256: text('file_sha256').notNull(),
+});
+
+// Deliberately not generic order documents or Phase 2 product tasks.
+export const artworkRequests = pgTable(
+  'artwork_requests',
+  {
+    id: id(),
+    orderId: uuid('order_id')
+      .notNull()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    productName: text('product_name').notNull(),
+    brief: text('brief').notNull(),
+    state: text('state').notNull().default('DESIGN'),
+    revision: integer('revision').notNull().default(1),
+    version: integer('version').notNull().default(0),
+    createdAt: createdAt(),
+  },
+  (t) => [index('artwork_order_idx').on(t.orderId)],
+);
+export const artworkFiles = pgTable(
+  'artwork_files',
+  {
+    id: id(),
+    requestId: uuid('request_id')
+      .notNull()
+      .references(() => artworkRequests.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    documentName: text('document_name').notNull(),
+    fileKey: text('file_key').notNull(),
+    fileName: text('file_name').notNull(),
+    fileSha256: text('file_sha256').notNull(),
+    fileSize: integer('file_size').notNull(),
+  },
+  (t) => [index('artwork_files_request_idx').on(t.requestId)],
+);
+
+export const reminderDismissals = pgTable(
+  'reminder_dismissals',
+  {
+    employeeId: uuid('employee_id')
+      .notNull()
+      .references(() => employees.id, { onDelete: 'cascade' }),
+    intervalId: uuid('interval_id')
+      .notNull()
+      .references(() => holderIntervals.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.employeeId, t.intervalId] })],
+);
+
+export const productionBatches = pgTable('production_batches', {
+  documentId: uuid('document_id')
+    .primaryKey()
+    .references(() => documents.id, { onDelete: 'cascade' }),
+  productId: uuid('product_id')
+    .notNull()
+    .references(() => orderProducts.id, { onDelete: 'cascade' }),
+  batchNo: text('batch_no').notNull(),
+  manufacturer: text('manufacturer').notNull(),
+  expiry: date('expiry').notNull(),
+  packedKg: numeric('packed_kg').notNull(),
+  quantity: numeric('quantity').notNull(),
+  unit: text('unit').notNull(),
+  coaText: text('coa_text').notNull(),
+});

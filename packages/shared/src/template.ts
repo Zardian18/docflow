@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { Slot, Team } from './people.js';
+import { SLOT_INFO, type Slot, type Team } from './people.js';
 
 /**
  * Workflow templates (docs/v2-gap-analysis.md §4.3). A template is data: the steps, who holds
@@ -19,10 +19,12 @@ export const DOC_KINDS = [
   'ANNEXURE',
   'ARTWORK',
   'QA_NOTE',
+  'COA',
   'INVOICE',
   'PAYMENT_PROOF',
   'BOL',
   'PO',
+  'SHIPPING_DRAFT',
 ] as const;
 export const DocKind = z.enum(DOC_KINDS);
 export type DocKind = z.infer<typeof DocKind>;
@@ -34,8 +36,10 @@ export const DOC_KIND_LABEL: Record<DocKind, string> = {
   ANNEXURE: 'Packaging annexure',
   ARTWORK: 'Artwork',
   QA_NOTE: 'QA attachment',
+  COA: 'Certificate of analysis',
   INVOICE: 'Invoice',
   PAYMENT_PROOF: 'Payment proof',
+  SHIPPING_DRAFT: 'Draft shipping document',
   BOL: 'Bill of Lading',
   PO: 'Purchase order (PO)',
 };
@@ -73,7 +77,7 @@ export const TAG_LABEL: Record<Tag, string> = {
 export type Effect = 'START_CHAIN' | 'START_PRODUCTION' | 'NO_ACTION_NEEDED' | 'DONE';
 
 /** Extra input a step asks for, beyond a comment */
-export type Form = 'PRODUCTS' | 'PAYMENT' | 'DATE';
+export type Form = 'PRODUCTS' | 'PAYMENT' | 'DATE' | 'BATCHES';
 
 interface StepBase {
   key: string;
@@ -93,7 +97,9 @@ export interface TaskStep extends StepBase {
   kind: 'TASK';
   actor: Actor;
   actionLabel: string;
-  docs?: Array<{ kind: DocKind; required: boolean }>;
+  /** A private submission must be readable by this assigned reviewer. */
+  privateReviewer?: Slot;
+  docs?: Array<{ kind: DocKind; required: boolean; namedSet?: boolean }>;
   form?: Form;
   paymentKind?: 'ADVANCE' | 'BALANCE';
   /** Completing needs at least one component of this type for the task's product (D27) */
@@ -174,7 +180,25 @@ export type StepDef =
   | CheckpointLogStep
   | CloseStep;
 
+/** Optional Phase 1 artwork subworkflow; routing is part of the pinned template. */
+export const ARTWORK_ROUTES = {
+  DESIGN: { ASK: 'CLARIFY', SUBMIT: 'REGULATION' },
+  CLARIFY: { ANSWER: 'DESIGN' },
+  REGULATION: { RETURN: 'DESIGN', APPROVE: 'CREATOR' },
+  CREATOR: { RETURN: 'DESIGN', ACCEPT: 'ACCEPTED' },
+  ACCEPTED: {},
+} as const;
 export interface Template {
+  artworkPreparation?: {
+    parent: string;
+    creator: Slot;
+    design: Team;
+    review: Team;
+    routes: Record<string, Record<string, string>>;
+  };
+  /** Named slots retired for orders pinned to this version. */
+  retiredSlots?: Slot[];
+  slotLabels?: Partial<Record<Slot, string>>;
   key: string;
   version: number;
   name: string;
@@ -198,6 +222,8 @@ export interface Template {
   phasePrivacy: { phase: 1 | 2 | 3; involvedTeams: Team[]; revealSteps: string[] } | null;
   /** Materials can edit component rows until this step is done */
   componentsEditableUntil: string;
+  /** Whole-order Materials revisions in this reviewer-first loop (D35). */
+  componentReview?: string;
 }
 
 export const SHIPMENT_STATUSES = [
@@ -549,8 +575,10 @@ export const EXPORT_ORDER_V1: Template = {
     QA_NOTE: ['PRODUCTION', 'MATERIALS', 'DESIGN'],
     INVOICE: ['LOGISTICS', 'ACCOUNTS'],
     PAYMENT_PROOF: ['ACCOUNTS'],
+    SHIPPING_DRAFT: [],
     BOL: ['LOGISTICS', 'ACCOUNTS'],
     PO: ['MATERIALS'],
+    COA: [],
   },
   docsByAccessOnly: ['PAYMENT_PROOF', 'PO'],
   // D31: Admin sees everything again, POs included
@@ -651,13 +679,135 @@ export const EXPORT_ORDER_V4: Template = {
   }),
 };
 
+export const EXPORT_ORDER_V5: Template = {
+  ...EXPORT_ORDER_V4,
+  version: 5,
+  componentReview: 'production_qa',
+};
+
+export const EXPORT_ORDER_V6: Template = {
+  ...EXPORT_ORDER_V5,
+  version: 6,
+  docsByAccessOnly: [...EXPORT_ORDER_V5.docsByAccessOnly, 'COA'],
+  docAccess: { ...EXPORT_ORDER_V5.docAccess, COA: ['LOGISTICS', 'PRODUCTION'] },
+  steps: EXPORT_ORDER_V5.steps.flatMap((step): StepDef[] => {
+    if (step.key === 'production_qa' && step.kind === 'REVIEW_LOOP')
+      return [
+        { ...step, confirmLabel: 'Accept whole order' },
+        {
+          key: 'production_handover',
+          title: 'Production batch handover',
+          help: 'Weigh each packed batch and share its release details with Marketing and Logistics.',
+          phase: 2,
+          kind: 'TASK',
+          actor: team('PRODUCTION'),
+          after: [step.key],
+          form: 'BATCHES',
+          actionLabel: 'Share production details',
+        },
+      ];
+    return [
+      step.after.includes('production_qa')
+        ? {
+            ...step,
+            after: step.after.map((k) => (k === 'production_qa' ? 'production_handover' : k)),
+          }
+        : step,
+    ];
+  }),
+};
+export const EXPORT_ORDER_V7: Template = {
+  ...EXPORT_ORDER_V6,
+  version: 7,
+  retiredSlots: ['BOL_APPROVER', 'BOL_HEAD'],
+  steps: EXPORT_ORDER_V6.steps.map((s): StepDef => {
+    if (s.key === 'bol_requested' && s.kind === 'STATUS_LOG')
+      return {
+        ...s,
+        title: 'Buyer requested draft shipping documents',
+        help: 'Log the buyer’s request for draft shipping documents.',
+        actionLabel: 'Log document request',
+      };
+    if (s.key === 'bol' && s.kind === 'TASK')
+      return {
+        ...s,
+        title: 'Draft shipping documents',
+        help: 'Name and attach each draft, then send the complete set to Marketing.',
+        actionLabel: 'Submit draft set',
+        privateReviewer: 'MARKETING',
+        docs: [{ kind: 'SHIPPING_DRAFT', required: true, namedSet: true }],
+      };
+    if (s.key === 'bol_approval' && s.kind === 'APPROVAL_CHAIN')
+      return {
+        ...s,
+        title: 'Review draft shipping documents',
+        help: 'Review the complete set. Approve it or return it to Logistics with a reason.',
+        stages: [{ key: 'marketing', title: 'Marketing', actor: slot('MARKETING') }],
+        docToApprove: ['SHIPPING_DRAFT'],
+      };
+    if (s.key === 'bol_sent' && s.kind === 'STATUS_LOG')
+      return {
+        ...s,
+        title: 'Shipping documents sent to buyer',
+        help: 'Log when the approved documents are sent to the buyer.',
+        actionLabel: 'Log documents sent',
+      };
+    return s;
+  }),
+  docAccess: { ...EXPORT_ORDER_V6.docAccess, SHIPPING_DRAFT: EXPORT_ORDER_V6.docAccess.BOL },
+};
+/** D36: keep the same slot IDs, separate gates and legacy stage keys. */
+export const EXPORT_ORDER_V8: Template = {
+  ...EXPORT_ORDER_V7,
+  version: 8,
+  slotLabels: {
+    PI_APPROVER: 'PI Approver 1',
+    PI_HEAD: 'PI Approver 2',
+    PAY_APPROVER: 'Payment Approver 1',
+    PAY_HEAD: 'Payment Approver 2',
+  },
+  steps: EXPORT_ORDER_V7.steps.map((step): StepDef => {
+    if (step.kind !== 'APPROVAL_CHAIN' || !step.stages.some((s) => s.key === 'head')) return step;
+    return {
+      ...step,
+      stages: step.stages.map((stage) =>
+        stage.key === 'approver'
+          ? { ...stage, title: 'Approver 1' }
+          : stage.key === 'head'
+            ? { ...stage, title: 'Approver 2' }
+            : stage,
+      ),
+    };
+  }),
+};
+
+export const EXPORT_ORDER_V9: Template = {
+  ...EXPORT_ORDER_V8,
+  version: 9,
+  artworkPreparation: {
+    parent: 'cbm',
+    creator: 'CREATOR',
+    design: 'DESIGN',
+    review: 'REGULATION',
+    routes: ARTWORK_ROUTES,
+  },
+};
+
+export const slotLabel = (template: Template, slot: Slot) =>
+  template.slotLabels?.[slot] ?? SLOT_INFO[slot].label;
+
 export const TEMPLATES: Template[] = [
   EXPORT_ORDER_V1,
   EXPORT_ORDER_V2,
   EXPORT_ORDER_V3,
   EXPORT_ORDER_V4,
+  EXPORT_ORDER_V5,
+  EXPORT_ORDER_V6,
+  EXPORT_ORDER_V7,
+  EXPORT_ORDER_V8,
+  EXPORT_ORDER_V9,
 ];
-export const CURRENT_TEMPLATE = EXPORT_ORDER_V4;
+export const CURRENT_TEMPLATE = EXPORT_ORDER_V9;
 
 export function findTemplate(key: string, version: number): Template {
   const t = TEMPLATES.find((x) => x.key === key && x.version === version);
@@ -703,6 +853,18 @@ export function templateProblems(t: Template): string[] {
     }
     if (s.after.length === 0 && s !== t.steps[0])
       problems.push(`${s.key}: only the first step has no dependencies`);
+  }
+  if (t.componentReview) {
+    const review = t.steps.find((s) => s.key === t.componentReview);
+    if (
+      review?.kind !== 'REVIEW_LOOP' ||
+      review.startsWith !== 'REVIEWER' ||
+      review.perProduct ||
+      !review.submitters.every((a) => 'team' in a)
+    )
+      problems.push(
+        'componentReview must be a whole-order reviewer-first loop with team submitters',
+      );
   }
   if (!index.has(t.componentsEditableUntil)) problems.push('componentsEditableUntil is not a step');
   return problems;
