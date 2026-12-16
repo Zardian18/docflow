@@ -231,7 +231,7 @@ export function OrdersPage() {
         </div>
         <ResponsiveTable
           caption="Orders"
-          cardsBelow="xl"
+          cardsBelow="2xl"
           columns={columns}
           rows={orders.data?.items}
           rowKey={(o) => o.id}
