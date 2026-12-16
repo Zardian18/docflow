@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { IdParam } from '@docflow/shared';
 import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -265,29 +264,35 @@ export const artworkRoutes: FastifyPluginAsyncZod<
   );
   app.get(
     `${url}/:requestId/files/:fileId`,
-    { schema: { params: IdParam.extend({ requestId: z.uuid(), fileId: z.uuid() }) } },
+    {
+      schema: {
+        params: IdParam.extend({ requestId: z.uuid(), fileId: z.uuid() }),
+        querystring: z.object({ mode: z.enum(['view', 'download']).default('download') }),
+      },
+    },
     async (req, reply) => {
       const { id, requestId, fileId } = req.params;
       const ctx = await loadCtx(db, id);
       if (!seesArtwork(currentUser(req), ctx)) throw notFound('Artwork');
       const [f] = await db
-        .select({ key: artworkFiles.fileKey })
+        .select({ key: artworkFiles.fileKey, name: artworkFiles.fileName })
         .from(artworkFiles)
         .innerJoin(requests, eq(requests.id, artworkFiles.requestId))
         .where(
           and(eq(requests.orderId, id), eq(requests.id, requestId), eq(artworkFiles.id, fileId)),
         );
       if (!f) throw notFound('Artwork');
-      const header = `"${randomUUID()}"`;
+      // Same short-lived plain link as every other document, so View and Download work as
+      // ordinary browser navigations (no CORS dependency on the storage bucket).
       const link = await storage.presignGet(f.key, {
-        fileName: 'download.pdf',
+        fileName: f.name,
         contentType: 'application/pdf',
         expiresInSeconds: 60,
-        ifNoneMatch: header,
+        disposition: req.query.mode === 'view' ? 'inline' : 'attachment',
       });
       return reply
         .header('cache-control', 'private, no-store')
-        .send({ url: link.url, headers: { 'if-none-match': header } });
+        .send({ url: link.url, expiresAt: link.expiresAt.toISOString() });
     },
   );
   app.get(url, { schema: { params: IdParam } }, async (req) => {

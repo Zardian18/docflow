@@ -150,13 +150,10 @@ const artworkSchema = z.object({
 export type Artwork = z.infer<typeof artworkSchema>;
 export const api = {
   artwork: {
-    download: (r: Artwork, fileId: string) =>
+    fileLink: (orderId: string, requestId: string, fileId: string, mode: 'view' | 'download') =>
       get(
-        z.object({
-          url: z.url({ protocol: /^https?$/ }),
-          headers: z.object({ 'if-none-match': z.string() }),
-        }),
-        `/v1/orders/${seg(r.orderId)}/artwork/${seg(r.id)}/files/${seg(fileId)}`,
+        z.object({ url: z.url({ protocol: /^https?$/ }) }),
+        `/v1/orders/${seg(orderId)}/artwork/${seg(requestId)}/files/${seg(fileId)}?mode=${mode}`,
       ),
     list: (id: string, signal?: AbortSignal) =>
       get(artworkSchema.array(), `/v1/orders/${seg(id)}/artwork`, signal),

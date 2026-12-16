@@ -11,7 +11,7 @@ import { useEffect, useState } from 'react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { toast } from 'sonner';
 import { CbmArtwork } from '@/components/CbmArtwork';
-import { DocumentButtons } from '@/components/DocumentButtons';
+import { ArtworkFileButtons, DocumentButtons } from '@/components/DocumentButtons';
 import { PrivateBadge } from '@/components/PrivateBadge';
 import { Phase3Clock } from '@/components/Phase3Clock';
 import { FormError } from '@/components/forms';
@@ -150,10 +150,24 @@ function Details({ order }: { order: OrderDetail }) {
         <h3 id="order-docs" className="mb-3 text-sm font-semibold">
           Documents you can open
         </h3>
-        {order.documents.length === 0 ? (
+        {order.documents.length === 0 && order.artworkFiles.length === 0 ? (
           <p className="text-muted-foreground text-[13px]">None yet.</p>
         ) : (
           <ul className="flex flex-col gap-2 text-[13px]">
+            {order.artworkFiles.map((f) => (
+              <li key={f.id} className="flex flex-wrap items-center justify-between gap-2">
+                <span className="min-w-0">
+                  <b className="font-medium wrap-anywhere">
+                    {f.documentName} · Set {f.setNumber}
+                  </b>{' '}
+                  · <span className="break-all">{f.fileName}</span>
+                  <span className="text-muted-foreground block text-xs">
+                    Artwork for {f.productName} · {formatFileSize(f.fileSize)}
+                  </span>
+                </span>
+                <ArtworkFileButtons orderId={order.id} file={f} />
+              </li>
+            ))}
             {[...order.documents].reverse().map((d) => (
               <li key={d.id} className="flex flex-wrap items-center justify-between gap-2">
                 <span className="min-w-0">

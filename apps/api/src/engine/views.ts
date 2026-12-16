@@ -21,6 +21,7 @@ import type { AuthUser } from '../auth/sessions.js';
 import type { Db } from '../db/client.js';
 import {
   approvalVotes,
+  artworkFiles,
   artworkRequests,
   audienceMembers,
   audiences,
@@ -324,6 +325,27 @@ export async function taskViews(
 export async function orderDetail(db: Db, user: AuthUser, orderId: string): Promise<OrderDetail> {
   const ctx = await visibleCtx(db, user, orderId);
   const o = ctx.order;
+  // Submitted artwork PDFs, for exactly the people who may open this order's artwork (D44)
+  const artwork = seesArtwork(user, ctx)
+    ? await db
+        .select({
+          id: artworkFiles.id,
+          requestId: artworkFiles.requestId,
+          productName: artworkRequests.productName,
+          documentName: artworkFiles.documentName,
+          setNumber: artworkFiles.version,
+          fileName: artworkFiles.fileName,
+          fileSize: artworkFiles.fileSize,
+        })
+        .from(artworkFiles)
+        .innerJoin(artworkRequests, eq(artworkRequests.id, artworkFiles.requestId))
+        .where(eq(artworkRequests.orderId, o.id))
+        .orderBy(
+          asc(artworkRequests.createdAt),
+          asc(artworkFiles.version),
+          asc(artworkFiles.documentName),
+        )
+    : [];
   const [[buyer], docs, rounds, votes, pays, checkpoints, privacy, trackers, finalId] =
     await Promise.all([
       db.select({ name: buyers.name }).from(buyers).where(eq(buyers.id, o.buyerId)),
@@ -403,6 +425,7 @@ export async function orderDetail(db: Db, user: AuthUser, orderId: string): Prom
     })),
     products: ctx.products,
     tasks: tasksView,
+    artworkFiles: artwork,
     documents: docs.flatMap((d) => {
       const normalAccess = privacy.seesDoc(d);
       const isFinalCbm = d.id === finalId;

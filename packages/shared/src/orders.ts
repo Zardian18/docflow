@@ -171,6 +171,18 @@ export const OrderDocument = z.object({
 });
 export type OrderDocument = z.infer<typeof OrderDocument>;
 
+/** One PDF of a new-product artwork set (D44), listed beside the order's documents */
+export const OrderArtworkFile = z.object({
+  id: z.uuid(),
+  requestId: z.uuid(),
+  productName: z.string(),
+  documentName: z.string(),
+  setNumber: z.number().int().positive(),
+  fileName: z.string(),
+  fileSize: z.number().int(),
+});
+export type OrderArtworkFile = z.infer<typeof OrderArtworkFile>;
+
 export const ChannelRound = z.object({
   id: z.uuid(),
   taskId: z.uuid(),
@@ -251,6 +263,8 @@ export const OrderDetail = OrderSummary.extend({
   products: z.array(OrderProduct),
   tasks: z.array(TaskView),
   documents: z.array(OrderDocument),
+  /** Submitted artwork PDFs; only for people who can see this order's artwork (D44) */
+  artworkFiles: z.array(OrderArtworkFile).default([]),
   rounds: z.array(ChannelRound),
   votes: z.array(ApprovalVote),
   payments: z.array(Payment),
