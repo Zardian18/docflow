@@ -1,7 +1,7 @@
 import { DOC_KIND_LABEL, viewableInline, type ReviewDoc } from '@docflow/shared';
 import { Download, Eye, FileText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { openDocument } from '@/lib/documents';
+import { openArtworkFile, openDocument } from '@/lib/documents';
 import { cn } from '@/lib/utils';
 
 /** View and Download for one document; the accessible names say which document (D27) */
@@ -44,6 +44,33 @@ export function DocumentButtons({
       >
         <Download aria-hidden /> Download
       </Button>
+    </span>
+  );
+}
+
+/** View and Download for one artwork PDF (always a PDF, D44) */
+export function ArtworkFileButtons({
+  orderId,
+  file,
+}: {
+  orderId: string;
+  file: { id: string; requestId: string; documentName: string };
+}) {
+  return (
+    <span className="flex shrink-0 gap-1">
+      {(['view', 'download'] as const).map((mode) => (
+        <Button
+          key={mode}
+          type="button"
+          size="sm"
+          variant="outline"
+          aria-label={`${mode === 'view' ? 'View' : 'Download'} ${file.documentName}`}
+          onClick={() => void openArtworkFile(orderId, file.requestId, file.id, mode)}
+        >
+          {mode === 'view' ? <Eye aria-hidden /> : <Download aria-hidden />}{' '}
+          {mode === 'view' ? 'View' : 'Download'}
+        </Button>
+      ))}
     </span>
   );
 }

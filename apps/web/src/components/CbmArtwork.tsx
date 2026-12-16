@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FileDropzone, type UploadState } from '@/components/FileDropzone';
+import { openArtworkFile } from '@/lib/documents';
 import { api, ApiError, errorMessage, type Artwork } from '@/lib/api';
 const labels: Record<string, string> = {
   ASK: 'Ask Creator for clarification',
@@ -37,23 +38,6 @@ function RequestCard({ row }: { row: Artwork }) {
     { name: '', upload: { kind: 'empty' } },
   ]);
   const refresh = useRefresh();
-  const download = useMutation({
-    mutationFn: async (f: Artwork['files'][number]) => {
-      const grant = await api.artwork.download(row, f.id);
-      const res = await fetch(grant.url, {
-        headers: grant.headers,
-        cache: 'no-store',
-        credentials: 'omit',
-      });
-      if (!res.ok) throw new Error('Download refused');
-      const url = URL.createObjectURL(await res.blob());
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = f.fileName;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    },
-  });
   const [cover, setCover] = useState(false);
   const actions = cover ? row.coverActions : row.actions;
   const work = useMutation({
@@ -86,9 +70,24 @@ function RequestCard({ row }: { row: Artwork }) {
           {row.files.map((f) => (
             <li key={f.id}>
               Set {f.version} · {f.documentName} · {f.fileName}{' '}
-              <Button variant="outline" onClick={() => download.mutate(f)}>
-                Download {f.documentName}
-              </Button>
+              <span className="inline-flex gap-1 align-middle">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label={`View ${f.documentName}`}
+                  onClick={() => void openArtworkFile(row.orderId, row.id, f.id, 'view')}
+                >
+                  View
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label={`Download ${f.documentName}`}
+                  onClick={() => void openArtworkFile(row.orderId, row.id, f.id, 'download')}
+                >
+                  Download
+                </Button>
+              </span>
             </li>
           ))}
         </ul>
@@ -158,7 +157,6 @@ function RequestCard({ row }: { row: Artwork }) {
           </Button>
         ))}
       </div>
-      {download.error && <p role="alert">Could not download the artwork.</p>}
       {work.error && <p role="alert">{errorMessage(work.error)}</p>}
     </article>
   );

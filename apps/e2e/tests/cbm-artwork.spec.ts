@@ -88,9 +88,6 @@ for (const width of [1440, 375])
       await expect(field).toHaveCount(0);
       await open(review);
       await proof(review, 'review');
-      const observed = review.waitForRequest(
-        (r) => r.method() === 'GET' && r.url().includes('/local-storage?'),
-      );
       for (const name of ['Front panel', 'Back panel']) {
         const dl = review.waitForEvent('download');
         await card(review)
@@ -98,8 +95,18 @@ for (const width of [1440, 375])
           .click();
         expect(await readFile((await (await dl).path())!)).toEqual(pdf(name));
       }
-      const signed = (await observed).url();
-      expect((await marketing.request.get(signed)).status()).toBe(403);
+      // The same PDFs also sit in the order's Documents panel with their own names
+      // (Regulation has no early order page, D44; the Creator and Approvers do)
+      // (a second page, so the Creator's own page keeps showing the artwork card)
+      const details = await contexts[1]!.newPage();
+      await details.goto(marketing.url());
+      await details.getByRole('tab', { name: 'Details' }).click();
+      const panel = details.getByRole('region', { name: 'Documents you can open' });
+      await expect(panel.getByRole('button', { name: 'View Front panel' })).toBeVisible();
+      const again = details.waitForEvent('download');
+      await panel.getByRole('button', { name: 'Download Back panel' }).click();
+      expect(await readFile((await (await again).path())!)).toEqual(pdf('Back panel'));
+      await details.close();
       await card(review).getByLabel('Comment or reason').fill('Include the warning text');
       await press(card(review).getByRole('button', { name: 'Return to Design' }));
       await expect(card(review)).toHaveCount(0);

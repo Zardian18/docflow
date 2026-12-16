@@ -314,6 +314,20 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
     const fileId = rows.find((r: { id: string }) => r.id === a).files[0].id;
     const fileUrl = `${url}/${a}/files/${fileId}`;
     expect((await clients.approver.get(fileUrl)).statusCode).toBe(200);
+    // Plain link, viewable or saved, like other documents; no special header needed (D44)
+    const view = (await clients.creator.get(`${fileUrl}?mode=view`)).json();
+    expect(view.url).toMatch(/^https?:/);
+    expect(view.headers).toBeUndefined();
+    // The order's Documents panel lists every submitted PDF, by name and set, for the same people
+    for (const who of ['creator', 'approver'] as const) {
+      const listed = (await clients[who].get(`/v1/orders/${id}`)).json().artworkFiles;
+      expect(listed.map((f: { id: string }) => f.id)).toContain(fileId);
+      expect(listed.length).toBe(4 + 1);
+      expect(listed[0]).toMatchObject({ requestId: a, setNumber: 1 });
+      expect(typeof listed[0].documentName).toBe('string');
+    }
+    for (const who of ['admin', 'marketing', 'other'] as const)
+      expect((await clients[who].get(`/v1/orders/${id}`)).json().artworkFiles ?? []).toEqual([]);
     for (const who of ['admin', 'marketing', 'other'] as const)
       expect((await clients[who].get(fileUrl)).statusCode).toBe(404);
     expect((await clients.creator.get(`${url}/${b}/files/${fileId}`)).statusCode).toBe(404);

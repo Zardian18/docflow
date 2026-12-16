@@ -12,6 +12,8 @@ overrides:
   # Scheme/host confusion advisories via ajv and fast-json-stringify; same majors, drop-in
   'fast-uri@3': 3.1.9
   'fast-uri@4': 4.2.3
+  # GHSA-rfgr-cjwv-66j6 (ReDoS in range parsing) via fastify; patch release, same major
+  'semver@7': 7.8.6
   # Dev-only advisories below (Phase 7 finding 12); nothing here ships in the API image or the SPA.
   # GHSA-wq5f-xc86-pv6w: wrangler's local simulator pins 0.35.4; the patch release is drop-in
   'miniflare>sharp': 0.35.5
