@@ -60,3 +60,26 @@ test('named people see their approvals under "Named on orders"', async ({ browse
   ).toBeVisible();
   await context.close();
 });
+
+for (const width of [375, 768])
+  test(`My Work: every tab is fully visible at ${width}px, nothing hidden by sideways scroll`, async ({
+    browser,
+  }) => {
+    const { context, page } = await signedIn(browser, 'priya');
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/work');
+    const tabs = page.getByRole('tablist', { name: 'Work by team' });
+    await expect(tabs.getByRole('tab', { name: /Shared with you/ })).toBeVisible();
+    const fits = await tabs.evaluate((strip) => {
+      const box = strip.getBoundingClientRect();
+      return (
+        strip.scrollWidth <= strip.clientWidth &&
+        Array.from(strip.children).every((t) => {
+          const r = t.getBoundingClientRect();
+          return r.left >= box.left - 1 && r.right <= box.right + 1;
+        })
+      );
+    });
+    expect(fits, 'all tabs inside the strip, no hidden overflow').toBe(true);
+    await context.close();
+  });
