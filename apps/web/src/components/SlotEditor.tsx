@@ -129,7 +129,7 @@ export function SlotEditor({
                           onValueChange={(g) => set(slot, { gate: g as Gate })}
                         >
                           <SelectTrigger
-                            className="bg-card h-9 w-full sm:w-52"
+                            className="bg-card h-9 w-full sm:w-60 sm:shrink-0"
                             aria-label={`${info.label}: who must approve`}
                           >
                             <SelectValue />

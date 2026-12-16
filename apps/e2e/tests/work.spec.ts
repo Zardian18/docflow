@@ -83,3 +83,24 @@ for (const width of [375, 768])
     expect(fits, 'all tabs inside the strip, no hidden overflow').toBe(true);
     await context.close();
   });
+
+test('Order page and Masters tab strips never hide a tab behind sideways scroll (375px)', async ({
+  browser,
+}) => {
+  const { context, page } = await signedIn(browser, 'admin');
+  await page.setViewportSize({ width: 375, height: 900 });
+  const link = await (async () => {
+    await page.goto('/orders');
+    return page
+      .locator('main a[href*="/orders/"]:not([href$="/new"])')
+      .first()
+      .getAttribute('href');
+  })();
+  for (const url of [link!, '/admin/employees']) {
+    await page.goto(url);
+    const strip = page.locator('[role=tablist], nav[aria-label=Masters] ul').first();
+    await expect(strip).toBeVisible();
+    expect(await strip.evaluate((e) => e.scrollWidth <= e.clientWidth), url).toBe(true);
+  }
+  await context.close();
+});
