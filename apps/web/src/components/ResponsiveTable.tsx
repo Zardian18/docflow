@@ -81,13 +81,21 @@ export function ResponsiveTable<T>({
   /** Mouse convenience; each row must still contain a real link for keyboard users. */
   onRowClick?: (row: T) => void;
   /** Wide tables can stay as cards on tablets too, so no column is ever cut off. */
-  cardsBelow?: 'md' | 'lg' | 'xl';
+  cardsBelow?: 'md' | 'lg' | 'xl' | '2xl';
 }) {
   // Literal class names so Tailwind generates them
-  const tableClass = { md: 'hidden md:table', lg: 'hidden lg:table', xl: 'hidden xl:table' }[
-    cardsBelow
-  ];
-  const cardsClass = { md: 'md:hidden', lg: 'lg:hidden', xl: 'xl:hidden' }[cardsBelow];
+  const tableClass = {
+    md: 'hidden md:table',
+    lg: 'hidden lg:table',
+    xl: 'hidden xl:table',
+    '2xl': 'hidden 2xl:table',
+  }[cardsBelow];
+  const cardsClass = {
+    md: 'md:hidden',
+    lg: 'lg:hidden',
+    xl: 'xl:hidden',
+    '2xl': '2xl:hidden',
+  }[cardsBelow];
   let body: ReactNode;
   if (isPending) body = <ListSkeleton />;
   else if (error) body = <ErrorState error={error} onRetry={onRetry} />;
@@ -98,7 +106,7 @@ export function ResponsiveTable<T>({
   const actions = columns.filter((c) => c.action);
 
   return (
-    <div className="bg-card overflow-hidden rounded-xl border">
+    <div className="bg-card overflow-x-auto rounded-xl border">
       {/* Desktop table */}
       <table className={cn('w-full text-left text-sm', tableClass)}>
         <caption className="sr-only">{caption}</caption>
