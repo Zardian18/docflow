@@ -350,7 +350,7 @@ export function OrderPage() {
         <div
           role="tablist"
           aria-label="Order sections"
-          className="bg-card -mx-4 mb-4 flex overflow-x-auto border-b px-2 sm:mx-0 sm:rounded-t-lg [scrollbar-width:none]"
+          className="bg-card -mx-4 mb-4 flex flex-wrap border-b px-2 sm:mx-0 sm:rounded-t-lg"
         >
           {tabs.map((t) => (
             <button

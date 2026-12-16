@@ -9,14 +9,14 @@ const TABS = [
 
 /**
  * The tab strip from screen 03. Tabs are links to the same routes as the sidebar items, so
- * the two never disagree. On narrow screens the strip scrolls sideways instead of wrapping.
+ * the two never disagree. On narrow screens the tabs wrap onto more rows, so none is hidden off the side.
  */
 export function MastersTabs() {
   const isAdmin = useMe().data?.capabilities.includes('ADMIN') ?? false;
   const tabs = TABS.filter((t) => isAdmin || !t.adminOnly);
   return (
     <nav aria-label="Masters" className="bg-card -mx-4 mb-5 border-b sm:mx-0 sm:rounded-t-lg">
-      <ul className="flex overflow-x-auto px-2 [scrollbar-width:none]">
+      <ul className="flex flex-wrap px-2">
         {tabs.map((tab) => (
           <li key={tab.to} className="shrink-0">
             <NavLink
