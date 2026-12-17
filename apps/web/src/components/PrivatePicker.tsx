@@ -13,7 +13,7 @@ export interface PrivateValue {
 /**
  * "Make this private" (D29): when on, only the people and teams picked here see this action and
  * its comment, plus whoever the step goes to, the writer and Admin. The order's approvers and
- * Head Approvers, in any slot, are always tagged (D32). Tagged people get a notice on My Work.
+ * approvers, in any slot, are always tagged (D32). Tagged people get a notice on My Work.
  */
 export function PrivatePicker({
   orderId,
@@ -45,8 +45,7 @@ export function PrivatePicker({
             {orderUpdate
               ? 'You, the people and teams you tag, Admin and approvers can read this update.'
               : 'Only the people and teams you add here will see this, plus whoever the step goes to and Admin.'}{' '}
-            The order’s approvers and Head Approvers are always tagged. Everyone tagged gets a
-            notice on My Work.
+            The order’s approvers are always tagged. Everyone tagged gets a notice on My Work.
           </p>
           <AsyncCombobox
             label="Share with a person"

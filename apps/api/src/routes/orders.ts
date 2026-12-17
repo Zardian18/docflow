@@ -91,7 +91,7 @@ const FILE_LINK_SECONDS = 5 * 60;
  * order reaches the phase their team joins in. Uses the current template's phases.
  */
 function visibleTo(user: AuthUser): SQL | undefined {
-  // Admin, Approvers and Head Approvers see every order (D30)
+  // Admin, Approvers see every order (D30)
   if (
     user.capabilities.includes('ADMIN') ||
     user.capabilities.includes('APPROVER') ||

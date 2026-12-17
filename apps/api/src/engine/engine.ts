@@ -1322,7 +1322,7 @@ export async function act(
       if (!attached)
         throw badRequest('DOC_NOT_EXPECTED', 'That document doesn’t belong to this step.');
       // Dashboard notices (D29): a private message for those it is shared with, and a payment
-      // proof for the order's approvers and Head Approvers
+      // proof for the order's approvers
       const product = ctx.products.find((p) => p.id === task.productId)?.name;
       const title = product ? `${step.title} · ${product}` : step.title;
       const notify = async (
@@ -1400,9 +1400,9 @@ export function shareableCondition(ctx: OrderCtx) {
 }
 
 /**
- * The approvers and Head Approvers on this order, in any slot (D32): everyone in an approver
- * or Head Approver slot, and anyone on another slot (Marketing, Creator) who holds Approver or
- * Head Approver. Every private message tags them.
+ * The approvers on this order, in any slot (D32): everyone in an approver
+ * slot, and anyone on another slot (Marketing, Creator) who holds Approver.
+ * Every private message tags them.
  */
 async function orderApprovers(tx: Tx, ctx: OrderCtx) {
   const onOrder = [...new Set([...ctx.slots.values()].flat())];
@@ -1430,8 +1430,8 @@ async function orderApprovers(tx: Tx, ctx: OrderCtx) {
 /**
  * A private action (D29): who sees it is fixed now. The writer, the people and teams they
  * tagged, and everyone taking part in the step (so whoever gets the work back can read why).
- * The order's approvers and Head Approvers, in any slot, are tagged by default (D32); every
- * Approver, Head Approver and Admin can read it too, checked when reading. Returns who gets a
+ * The order's approvers, in any slot, are tagged by default (D32); every
+ * Approver and Admin can read it too, checked when reading. Returns who gets a
  * dashboard notice: the tagged people (approvers included) and members of tagged teams.
  */
 async function createAudience(
@@ -1451,7 +1451,7 @@ async function createAudience(
     if (allowed.length !== new Set(tagged.employeeIds).size) {
       throw badRequest(
         'NOT_SHAREABLE',
-        'You can share with people in a team, or with this order’s Marketing person and Creator. Approvers and Head Approvers are always included.',
+        'You can share with people in a team, or with this order’s Marketing person and Creator. Approvers are always included.',
       );
     }
   }

@@ -32,7 +32,7 @@ test('a private send-back reaches only the people it is shared with (D29)', asyn
   });
   await expect(file.getByText('Uploaded')).toBeVisible();
   await c.getByRole('combobox', { name: /Share with a person/ }).click();
-  // Approvers and Head Approvers aren't offered: they're always included (D31)
+  // Approvers aren't offered: they're always included (D31)
   await lina.page.getByPlaceholder('Search by name').fill('Priya');
   await expect(lina.page.getByRole('option', { name: /Priya Shah/ })).toHaveCount(0);
   await lina.page.getByPlaceholder('Search by name').fill('Rohan');

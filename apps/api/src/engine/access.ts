@@ -34,7 +34,7 @@ const isNamed = (user: Pick<AuthUser, 'id'>, ctx: OrderCtx) =>
   [...ctx.slots.values()].some((ids) => ids.includes(user.id)) || ctx.order.createdBy === user.id;
 
 /**
- * Approvers and Head Approvers see everything (D30): every order, every phase, the component
+ * Approvers see everything (D30): every order, every phase, the component
  * tables, every document and private message. By role, not only on the orders they're named on.
  */
 export const isApprover = (user: Pick<AuthUser, 'id' | 'capabilities'>, ctx: OrderCtx) =>
@@ -73,7 +73,7 @@ export interface AudienceMembers {
 
 /**
  * Who reads a private message (D29): its members (by person or team), the order's approvers
- * and Head Approvers, and Admin. Not private (no audience): everyone who sees the order.
+ * and Admin. Not private (no audience): everyone who sees the order.
  */
 export function canSeeAudience(
   user: Pick<AuthUser, 'id' | 'teams' | 'capabilities'>,
@@ -91,7 +91,7 @@ export function canSeeAudience(
 
 /**
  * A private phase (D29: Phase 2) is hidden from people whose only part is Marketing. Anyone
- * also in one of its teams, approvers, Head Approvers and Admin see it.
+ * also in one of its teams, approvers and Admin see it.
  */
 export function seesPhase(
   user: Pick<AuthUser, 'id' | 'teams' | 'capabilities'>,
@@ -105,7 +105,7 @@ export function seesPhase(
   return !marketing;
 }
 
-/** Admin, Approvers, Head Approvers and members of the phase's teams see a private phase */
+/** Admin, Approvers and members of the phase's teams see a private phase */
 export function seesPrivatePhaseByRole(
   user: Pick<AuthUser, 'teams' | 'capabilities'>,
   template: Template,
