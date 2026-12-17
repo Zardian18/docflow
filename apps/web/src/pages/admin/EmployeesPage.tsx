@@ -51,7 +51,7 @@ const CAPABILITY_HINT: Record<Capability, string> = {
   MARKETING: 'Creates orders and is named on them',
   CREATOR: 'Drafts the CBM and the PI',
   APPROVER: 'Can vote when named and cover operational work',
-  HEAD_APPROVER: 'Can be named as a Head Approver',
+  HEAD_APPROVER: 'Can be named as an Approver (legacy value)',
 };
 
 /** Teams and what someone may be named as: any combination (D24). */

@@ -246,7 +246,7 @@ export function ChainView({ order, template }: { order: OrderDetail; template: T
   return (
     <div className="flex flex-col gap-6">
       {/* Purchase orders, one per component, in one place at the start of the chain: Materials
-          attaches them, Approvers, Head Approvers and Admin view them (D30, D31) */}
+          attaches them, Approvers and Admin view them (D30, D31) */}
       {order.poAccess !== 'NONE' && order.canSeeComponents && (
         <section
           id="purchase-orders"

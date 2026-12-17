@@ -39,12 +39,12 @@ export const CAPABILITY_LABEL: Record<Capability, string> = {
   MARKETING: 'Marketing',
   CREATOR: 'Creator',
   APPROVER: 'Approver',
-  HEAD_APPROVER: 'Head Approver',
+  HEAD_APPROVER: 'Approver',
 };
 
 /**
- * Named slots on an order. Approval chains each have their own Approver and Head Approver
- * slots (Q42, Q43), so the same person can be named in several, or different people.
+ * Named slots on an order. Approval chains each have their own Approver 1 and Approver 2
+ * slots (Q42, Q43, D45; the `*_HEAD` IDs are legacy internals), so the same person can be named in several, or different people.
  */
 export const SLOTS = [
   'MARKETING',
@@ -67,7 +67,7 @@ export const SLOT_INFO: Record<
   CREATOR: { label: 'Creator', capability: 'CREATOR', multiple: false, hasGate: false },
   PI_APPROVER: { label: 'PI Approver', capability: 'APPROVER', multiple: true, hasGate: true },
   PI_HEAD: {
-    label: 'PI Head Approver',
+    label: 'PI Approver 2',
     capability: 'APPROVER',
     multiple: true,
     hasGate: true,
@@ -79,21 +79,21 @@ export const SLOT_INFO: Record<
     hasGate: true,
   },
   PAY_HEAD: {
-    label: 'Payment Head Approver',
+    label: 'Payment Approver 2',
     capability: 'APPROVER',
     multiple: true,
     hasGate: true,
   },
   BOL_APPROVER: { label: 'BL Approver', capability: 'APPROVER', multiple: true, hasGate: true },
   BOL_HEAD: {
-    label: 'BL Head Approver',
+    label: 'BL Approver 2',
     capability: 'APPROVER',
     multiple: true,
     hasGate: true,
   },
 };
 
-/** Approvers and Head Approvers: always in private messages and see every document (D29) */
+/** Approvers: always in private messages and see every document (D29) */
 export const APPROVER_SLOTS: Slot[] = SLOTS.filter((s) => SLOT_INFO[s].hasGate);
 
 /** ALL: every named person on the stage must approve. ANY: the first approval is enough. */

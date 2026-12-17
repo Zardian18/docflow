@@ -149,7 +149,7 @@ test('Phase 1 in the browser: order, CBM loop, PI with rates, approvals, PI with
   await expect(sara.page.getByText('With Marketing: Rohan Kapoor')).toBeVisible();
   await expect(sara.page.getByRole('heading', { name: /TPE\/PI\/26-27\/0100/ })).toBeVisible();
 
-  // Marketing → Approver → Head Approver
+  // Marketing → Approver 1 → Approver 2
   const approvers = [
     ['rohan', 'Rohan Kapoor'],
     ['priya', 'Priya Shah'],

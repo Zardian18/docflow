@@ -209,15 +209,15 @@ export interface Template {
   teamVisibleFrom: Record<Team, 1 | 2 | 3>;
   /**
    * Document kinds that named people (other than approvers) don't get automatically: only the
-   * teams in docAccess, approvers, Head Approvers and Admin open them (D29).
+   * teams in docAccess, approvers and Admin open them (D29).
    */
   docsByAccessOnly: DocKind[];
-  /** Kinds Admin doesn't open either: only their teams, Approvers and Head Approvers (D30) */
+  /** Kinds Admin doesn't open either: only their teams, Approvers (D30) */
   docsHiddenFromAdmin: DocKind[];
   /**
    * A phase hidden from people whose only part in it is Marketing (D29): they see it as one line,
    * no component tables, and in the history only the reveal steps' completion. Anyone also in
-   * one of `involvedTeams`, approvers, Head Approvers and Admin see it in full.
+   * one of `involvedTeams`, approvers and Admin see it in full.
    */
   phasePrivacy: { phase: 1 | 2 | 3; involvedTeams: Team[]; revealSteps: string[] } | null;
   /** Materials can edit component rows until this step is done */
@@ -304,7 +304,7 @@ export const EXPORT_ORDER_V1: Template = {
       kind: 'APPROVAL_CHAIN',
       phase: 1,
       title: 'PI approval',
-      help: 'Marketing, then the Approver, then the Head Approver(s). A rejection returns the PI to the Creator.',
+      help: 'Marketing, then Approver 1, then Approver 2. A rejection returns the PI to the Creator.',
       after: ['pi'],
       stages: [
         { key: 'marketing', title: 'Marketing', actor: slot('MARKETING') },
@@ -467,7 +467,7 @@ export const EXPORT_ORDER_V1: Template = {
       kind: 'APPROVAL_CHAIN',
       phase: 3,
       title: 'Payment check',
-      help: 'Accounts confirms the money arrived, then Marketing, the Approver and the Head Approver(s) sign off.',
+      help: 'Accounts confirms the money arrived, then Marketing, Approver 1 and Approver 2 sign off.',
       after: ['balance_requested'],
       stages: [
         {
@@ -531,7 +531,7 @@ export const EXPORT_ORDER_V1: Template = {
       kind: 'APPROVAL_CHAIN',
       phase: 3,
       title: 'BL approval',
-      help: 'Accounts, Marketing, the Approver and the Head Approver(s). A rejection returns the BL to Logistics.',
+      help: 'Accounts, Marketing, Approver 1 and Approver 2. A rejection returns the BL to Logistics.',
       after: ['bol'],
       stages: [
         { key: 'accounts', title: 'Accounts', actor: team('ACCOUNTS') },

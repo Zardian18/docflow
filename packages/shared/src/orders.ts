@@ -320,7 +320,7 @@ export type PaymentInput = z.input<typeof PaymentInput>;
 
 /**
  * A private message (D29): only these people and teams see it, plus, always, the order's
- * approvers and Head Approvers, the writer, whoever the step goes to, and Admin.
+ * approvers, the writer, whoever the step goes to, and Admin.
  */
 export const PrivateTo = z.object({
   attachmentUploadId: z.uuid().optional(),

@@ -643,7 +643,7 @@ describe.skipIf(!TEST_DB_URL)('v2 order engine, end to end', () => {
     await ok('mat', (await task('raw_material', 'Prod B')).id, { action: 'COMPLETE' });
     await po(c1);
     await po(c3);
-    // A PO opens only for Materials, approvers, Head Approvers and Admin (D29)
+    // A PO opens only for Materials, approvers and Admin (D29)
     const poTables = (await as.mat!.get(`/v1/orders/${orderId}/components`)).json();
     const poDoc = poTables.products[0].components.find((c: { id: string }) => c.id === c2).po;
     expect(poDoc).toMatchObject({ kind: 'PO', fileName: 'po.pdf' });
@@ -1020,7 +1020,7 @@ describe.skipIf(!TEST_DB_URL)('v2 order engine, end to end', () => {
     await ok('acc', pay.id, { action: 'APPROVE', payment: { ...payment, amount: '2000' } });
     await ok('mkt', pay.id, { action: 'APPROVE' });
     await ok('payAppr', pay.id, { action: 'APPROVE' });
-    // ANY: two Head Approvers approving at the same instant advance the chain exactly once
+    // ANY: two Approver 2 people approving at the same instant advance the chain exactly once
     const results = await Promise.all([
       act('head1', pay.id, { action: 'APPROVE' }),
       act('head2', pay.id, { action: 'APPROVE' }),
@@ -1315,7 +1315,7 @@ describe.skipIf(!TEST_DB_URL)('one person, several roles on one order', () => {
     await end();
   });
 
-  it('Marketing, Creator, Approver and Head Approver: each stage needs its own action', async () => {
+  it('Marketing, Creator, Approver: each stage needs its own action', async () => {
     const admin = await new Client(app).login('admin@t.co');
     const all = [soloId];
     const buyer = await admin.post('/v1/buyers', {

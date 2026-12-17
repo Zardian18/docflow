@@ -385,7 +385,7 @@ export const holderIntervals = pgTable(
 
 /**
  * A private message's audience (D29): the people and teams it was shared with, plus the step's
- * own actors and the writer, fixed when written. Approvers, Head Approvers and Admin always see
+ * own actors and the writer, fixed when written. Approvers and Admin always see
  * private messages too (checked when reading, not stored).
  */
 export const audiences = pgTable(

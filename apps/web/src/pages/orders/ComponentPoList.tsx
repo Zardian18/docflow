@@ -9,7 +9,7 @@ import { useRefreshOrder } from '@/lib/refresh';
 
 /**
  * Purchase orders, one per component (D29, D30). Materials attaches each while the tables are
- * open; Approvers and Head Approvers view them; nobody else opens them. On an ordering step it
+ * open; Approvers view them; nobody else opens them. On an ordering step it
  * lists that product's components of that type; in the Chain tab, every product's components.
  */
 export function ComponentPoList({
@@ -93,8 +93,8 @@ export function ComponentPoList({
     >
       <p className="text-muted-foreground text-[13px]">
         A purchase order (PO) for each {label}component. Every one needs its PO before it can be
-        marked ordered, and before the materials go to Production. Only Materials, Approvers and
-        Head Approvers can open them.
+        marked ordered, and before the materials go to Production. Only Materials, Approvers and can
+        open them.
       </p>
       {empty ? (
         <p className="text-status-amber text-[13px]">

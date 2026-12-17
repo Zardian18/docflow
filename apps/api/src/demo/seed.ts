@@ -763,7 +763,7 @@ async function runScenarios(
       });
       made.push(o);
     }
-    // 2. Phase 1: PI rejected once, now with the Head Approver
+    // 2. Phase 1: PI rejected once, now with Approver 2
     {
       const o = await order('pi', 'kenya', 'Repeat order, same products as March', 9);
       await phase1(o, TPE, ['Paracetamol 500mg Tablets', 'ORS Sachets'], {
@@ -945,7 +945,7 @@ async function runScenarios(
 
   // ---- Orders full of private messages (D31), at different stages ------------------------
 
-  /** Shared with these people and teams (approvers and Head Approvers always see it) */
+  /** Shared with these people and teams (approvers always see it) */
   const priv = (people: string[], teams: Team[] = []) => ({
     employeeIds: people.map((k) => users[k]!.id),
     teams,

@@ -165,7 +165,7 @@ describe.skipIf(!TEST_DB_URL)('private messages, Phase 2 privacy, payment proof 
       'Vikram Malhotra',
     ];
     // In it: the writer, Materials (gets the work back), the tagged Marketing person, the
-    // approvers and Head Approvers, Admin
+    // approvers, Admin
     for (const who of ['lina', 'kabir', 'rohan', 'priya', 'vikram', 'admin']) {
       const d = await detail(who, loops);
       // Only the waiting team and eligible cover actors already in the audience see the handoff.
@@ -306,7 +306,7 @@ describe.skipIf(!TEST_DB_URL)('private messages, Phase 2 privacy, payment proof 
     }
   });
 
-  it('Approvers and Head Approvers see everything, by role (D30)', async () => {
+  it('Approvers see everything, by role (D30)', async () => {
     const { rows } = await db.execute<{ n: number }>(sql`select count(*)::int as n from orders`);
     for (const who of ['ravi', 'mohan']) {
       const list = (await as[who]!.get('/v1/orders?pageSize=50')).json();
@@ -397,7 +397,7 @@ describe.skipIf(!TEST_DB_URL)('private messages, Phase 2 privacy, payment proof 
   });
 
   it('the approvers on an order, in any slot, are tagged in every private message by default (D32)', async () => {
-    // Mohan holds Marketing and Head Approver, and is this order's Marketing person
+    // Mohan holds Marketing and Approver, and is this order's Marketing person
     const [mohan] = (
       await db.execute<{ id: string }>(sql`select id from employees where email = 'mohan@t.co'`)
     ).rows;

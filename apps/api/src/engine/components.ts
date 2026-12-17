@@ -294,7 +294,7 @@ export async function deleteComponent(
 
 /**
  * Materials attaches a component's purchase order (D29). A new one replaces the shown one; the
- * earlier ones stay in the order's documents. Only Materials, approvers, Head Approvers and Admin
+ * earlier ones stay in the order's documents. Only Materials, approvers and Admin
  * open POs (template.docAccess, docsByAccessOnly).
  */
 export async function uploadComponentPo(
