@@ -53,6 +53,8 @@ pnpm 12 via corepack (`corepack enable`, or `corepack pnpm …` if the shims can
 | Run a backup now (nightly otherwise; restore steps in `docs/runbook-backup.md`) | GitHub → Actions → **Backup** → Run workflow, or `gh workflow run backup.yml` |
 | Create the first Admin (prints a one-time set-password link) | `pnpm --filter @docflow/api seed:admin --email <email> --name "<name>"` (needs `DATABASE_URL_DIRECT` and `WEB_ORIGIN` in `.env`) |
 
+Employee manual: a static page in `apps/web/public/manual/`, live at `/manual/` and linked from the account menu (`docs/employee-manual.md`).
+
 UI design reference: `docs/design/*.png` (the 9 Figma screens). Design tokens live in `apps/web/src/index.css`; reuse `PageHeader`, `ResponsiveTable`, `StatusPill` and `forms.tsx` for new screens, and check new pages at 375/768/1280/1440px with no clipping.
 
 Files: `apps/api/src/storage/` (`StorageService`; B2 in production, `MemoryStorage` in unit tests, and `STORAGE_DRIVER=local` (disk, dev/CI only, refused in production) for E2E). Presigned PUTs sign content-type and content-length, so B2 itself refuses a different type or size. The S3 client must keep `requestChecksumCalculation`/`responseChecksumValidation` at `WHEN_REQUIRED`, because the SDK defaults break browser uploads to B2. The bucket CORS rule (B2 operation names `s3_put`/`s3_get`/`s3_head`) allows the web origin and `http://localhost:5173`.

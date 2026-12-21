@@ -1,6 +1,6 @@
 import type { Me } from '@docflow/shared';
 import { useMutation } from '@tanstack/react-query';
-import { ChevronsUpDown, KeyRound, LogOut, Menu, Smartphone } from 'lucide-react';
+import { BookOpen, ChevronsUpDown, KeyRound, LogOut, Menu, Smartphone } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router';
 import { toast } from 'sonner';
@@ -104,6 +104,12 @@ function UserMenu({ me }: { me: Me }) {
             <span className="text-muted-foreground block truncate text-xs">{me.email}</span>
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
+          <DropdownMenuItem asChild>
+            {/* A plain link: the manual is a static page outside the app (public/manual) */}
+            <a href="/manual/" target="_blank" rel="noopener">
+              <BookOpen aria-hidden /> User manual
+            </a>
+          </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setInstallHelp(true)}>
             <Smartphone aria-hidden /> Install DocFlow
           </DropdownMenuItem>
