@@ -43,6 +43,10 @@ const EnvSchema = z
     // the address that many hops back in X-Forwarded-For; anything a client prepends is ignored.
     TRUSTED_PROXY_HOPS: z.coerce.number().int().min(0).max(10).default(3),
 
+    // Shared with the web app's /api Pages Function (D46). A request carrying it may name the
+    // visitor's address in x-docflow-client-ip; without it the proxy's own address keys limits.
+    PROXY_SHARED_SECRET: z.string().min(32).optional(),
+
     // None until a real domain exists (plan.md §2.3), then lax
     SESSION_COOKIE_SAMESITE: z.enum(['none', 'lax', 'strict']).default('none'),
     SESSION_TTL_HOURS: z.coerce

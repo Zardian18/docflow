@@ -1,4 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import cookie from '@fastify/cookie';
@@ -146,6 +147,22 @@ export async function buildApp({
     // request.ip, which keys the rate limits (Phase 7 finding 1)
     trustProxy: (_address: string, hop: number) => hop < env.TRUSTED_PROXY_HOPS,
   }).withTypeProvider<ZodTypeProvider>();
+
+  // The web app's /api proxy (D46) reaches us from Cloudflare's address; with the shared secret
+  // it may name the visitor's own address, which then keys the sign-in limits as before.
+  const proxySecret = env.PROXY_SHARED_SECRET ? Buffer.from(env.PROXY_SHARED_SECRET) : undefined;
+  if (proxySecret) {
+    app.addHook('onRequest', async (request) => {
+      const given = request.headers['x-docflow-proxy-secret'];
+      const clientIp = request.headers['x-docflow-client-ip'];
+      if (typeof given !== 'string' || typeof clientIp !== 'string' || !isIP(clientIp)) return;
+      const givenBytes = Buffer.from(given);
+      if (givenBytes.length !== proxySecret.length || !timingSafeEqual(givenBytes, proxySecret)) {
+        return;
+      }
+      Object.defineProperty(request, 'ip', { value: clientIp, enumerable: true });
+    });
+  }
 
   app.addHook('onRequest', async (request, reply) => {
     reply.header('x-request-id', request.id);

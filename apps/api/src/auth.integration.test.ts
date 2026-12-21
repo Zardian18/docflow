@@ -290,6 +290,47 @@ describe.skipIf(!TEST_DB_URL)('auth', () => {
     await limited.close();
   });
 
+  it('keys limits by the address the /api proxy names, only with the shared secret (D46)', async () => {
+    const secret = 'proxy-secret-for-tests-0123456789abcdef';
+    const limited = await buildApp({
+      env: testEnv({ DATABASE_URL: TEST_DB_URL ?? '', PROXY_SHARED_SECRET: secret }),
+      db,
+      limits: { authAttemptsPerMinute: 2 },
+    });
+    // Every request arrives from the proxy's own (Cloudflare) address
+    const login = async (extra: Record<string, string>) =>
+      (
+        await limited.inject({
+          method: 'POST',
+          url: '/v1/auth/login',
+          headers: {
+            origin: testEnv().WEB_ORIGIN,
+            'content-type': 'application/json',
+            'x-forwarded-for': '104.28.1.1, 172.69.178.211, 10.25.16.5',
+            ...extra,
+          },
+          payload: JSON.stringify({ email: 'admin@docflow.test', password: 'wrong-wrong-wrong' }),
+        })
+      ).statusCode;
+    const via = (ip: string, s = secret) => ({
+      'x-docflow-proxy-secret': s,
+      'x-docflow-client-ip': ip,
+    });
+    // Two visitors behind the proxy each get their own allowance
+    expect([await login(via('198.51.100.1')), await login(via('198.51.100.1'))]).toEqual([
+      401, 401,
+    ]);
+    expect(await login(via('198.51.100.1'))).toBe(429);
+    expect(await login(via('198.51.100.2'))).toBe(401);
+    // A wrong secret can't pick a fresh address: it falls back to the proxy's own address
+    expect([
+      await login(via('203.0.113.1', 'x'.repeat(secret.length))),
+      await login(via('203.0.113.2', 'nope')),
+      await login(via('203.0.113.3', 'x'.repeat(secret.length))),
+    ]).toEqual([401, 401, 429]);
+    await limited.close();
+  });
+
   it('limits guesses at one account from many IPs, without locking out its owner', async () => {
     const limited = await buildApp({
       env: testEnv({ DATABASE_URL: TEST_DB_URL ?? '' }),

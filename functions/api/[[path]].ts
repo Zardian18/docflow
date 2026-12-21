@@ -23,7 +23,7 @@ const DROP_HEADERS = [
 
 interface Context {
   request: Request;
-  env: { VITE_API_BASE_URL?: string };
+  env: { VITE_API_BASE_URL?: string; PROXY_SHARED_SECRET?: string };
 }
 
 export const onRequest = async ({ request, env }: Context): Promise<Response> => {
@@ -35,8 +35,14 @@ export const onRequest = async ({ request, env }: Context): Promise<Response> =>
   const headers = new Headers(request.headers);
   const clientIp = request.headers.get('cf-connecting-ip');
   for (const name of DROP_HEADERS) headers.delete(name);
-  // The person's own address, so the API's per-address sign-in limits keep working
-  if (clientIp) headers.set('x-forwarded-for', clientIp);
+  headers.delete('x-docflow-proxy-secret');
+  headers.delete('x-docflow-client-ip');
+  // The person's own address, so the API's per-address sign-in limits keep working. The API
+  // only believes it with the secret it shares with this function (Pages secret and Render env).
+  if (clientIp && env.PROXY_SHARED_SECRET) {
+    headers.set('x-docflow-proxy-secret', env.PROXY_SHARED_SECRET);
+    headers.set('x-docflow-client-ip', clientIp);
+  }
 
   const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
   return fetch(target, {
