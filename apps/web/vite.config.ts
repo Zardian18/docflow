@@ -59,11 +59,18 @@ export default defineConfig(({ command, mode }) => {
   if (command === 'build' && process.env.NODE_ENV === 'development') {
     throw new Error('Unset NODE_ENV=development before a production build');
   }
+  // On Cloudflare Pages (which sets CF_PAGES=1 in its builds) the app calls the API through the
+  // site's own /api proxy (functions/api/[[path]].ts, D46), so the session cookie is first-party.
+  // Elsewhere (local dev, E2E) it calls VITE_API_BASE_URL directly.
+  const sameOriginApi = command === 'build' && process.env.CF_PAGES === '1';
   const headers = apiBaseUrl
     ? securityHeaders(apiBaseUrl, env.STORAGE_ORIGIN || DEFAULT_STORAGE_ORIGIN)
     : {};
   return {
     plugins: [react(), tailwindcss(), headersFile(headers)],
+    define: sameOriginApi
+      ? { 'import.meta.env.VITE_API_BASE_URL': JSON.stringify('/api') }
+      : undefined,
     resolve: {
       alias: { '@': path.resolve(import.meta.dirname, './src') },
     },
