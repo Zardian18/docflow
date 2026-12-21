@@ -62,7 +62,7 @@ Files: `apps/api/src/storage/` (`StorageService`; B2 in production, `MemoryStora
 Measured Render cold start: ~23–33 s for the first request after the service sleeps; warm ~0.2–0.5 s. The cron tick runs every 30 min so it does not act as a keep-alive (D15).
 
 Security (Phase 7, `docs/security.md`):
-- **Client IP:** `request.ip` trusts exactly `TRUSTED_PROXY_HOPS` proxies (3 on Render, measured). Never set `trustProxy: true`, which lets clients spoof IPs and bypass the rate limits.
+- **Client IP:** `request.ip` trusts exactly `TRUSTED_PROXY_HOPS` proxies (3 on Render, measured). Never set `trustProxy: true`, which lets clients spoof IPs and bypass the rate limits. Requests through the web app's `/api` proxy (D46) name the visitor's address in `x-docflow-client-ip`, believed only with `PROXY_SHARED_SECRET` (Render env + Pages secret, same value).
 - **Attached files** are copied to `documents/<orderId>/<uuid>` and checked there. Browsers only ever get write URLs for `uploads/…`.
 - **Web headers:** the security headers, CSP included, are generated into `dist/_headers` by `apps/web/vite.config.ts`. When adding a new external origin the browser calls, add it there.
 - **Dependencies:** `pnpm audit --audit-level high` runs in CI. Overrides and justified ignores live in `pnpm-workspace.yaml`.
