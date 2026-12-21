@@ -13,6 +13,8 @@ export default tseslint.config(
       '**/coverage/**',
       '**/worker-configuration.d.ts',
       'apps/api/drizzle/**',
+      // The employee manual is a generated static page (see docs/employee-manual.md)
+      'apps/web/public/manual/**',
     ],
   },
   js.configs.recommended,
