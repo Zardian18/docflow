@@ -184,12 +184,14 @@ export type StepDef =
   | CheckpointLogStep
   | CloseStep;
 
-/** Optional Phase 1 artwork subworkflow; routing is part of the pinned template. */
+/**
+ * Optional Phase 1 artwork: the Creator asks Design, and Design's files go straight back to the
+ * Creator (D53). Sending the CBM accepts what is back; nobody else takes part in Phase 1.
+ */
 export const ARTWORK_ROUTES = {
-  DESIGN: { ASK: 'CLARIFY', SUBMIT: 'REGULATION' },
+  DESIGN: { ASK: 'CLARIFY', SUBMIT: 'CREATOR' },
   CLARIFY: { ANSWER: 'DESIGN' },
-  REGULATION: { RETURN: 'DESIGN', APPROVE: 'CREATOR' },
-  CREATOR: { RETURN: 'DESIGN', ACCEPT: 'ACCEPTED' },
+  CREATOR: { RETURN: 'DESIGN' },
   ACCEPTED: {},
 } as const;
 export interface Template {
@@ -197,7 +199,6 @@ export interface Template {
     parent: string;
     creator: Slot;
     design: Team;
-    review: Team;
     routes: Record<string, Record<string, string>>;
   };
   /** Named slots retired for orders pinned to this version. */
@@ -795,7 +796,6 @@ export const EXPORT_ORDER_V9: Template = {
     parent: 'cbm',
     creator: 'CREATOR',
     design: 'DESIGN',
-    review: 'REGULATION',
     routes: ARTWORK_ROUTES,
   },
 };

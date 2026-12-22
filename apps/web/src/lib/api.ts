@@ -134,6 +134,7 @@ const seg = encodeURIComponent;
 const artworkSchema = z.object({
   id: z.uuid(),
   orderId: z.uuid(),
+  ref: z.string().default(''),
   productName: z.string(),
   brief: z.string(),
   state: z.string(),
@@ -171,21 +172,6 @@ export const api = {
       ),
     list: (id: string, signal?: AbortSignal) =>
       get(artworkSchema.array(), `/v1/orders/${seg(id)}/artwork`, signal),
-    queue: (cover: boolean, signal?: AbortSignal) =>
-      get(
-        z.array(
-          z.object({
-            orderId: z.uuid(),
-            requestId: z.uuid(),
-            ref: z.string(),
-            productName: z.string(),
-            documents: z.number().default(0),
-            since: z.string().nullable().default(null),
-          }),
-        ),
-        cover ? '/v1/artwork-work?cover=yes' : '/v1/artwork-work',
-        signal,
-      ),
     create: (
       id: string,
       productName: string,

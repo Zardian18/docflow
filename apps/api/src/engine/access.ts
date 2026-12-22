@@ -43,25 +43,17 @@ export const isApprover = (user: Pick<AuthUser, 'id' | 'capabilities'>, ctx: Ord
 export const hasApproverRole = (user: Pick<AuthUser, 'capabilities'>) =>
   user.capabilities.includes('APPROVER') || user.capabilities.includes('HEAD_APPROVER');
 
-/** Narrow exception: artwork has no blanket administrative or order-reader access. */
+/**
+ * Phase 1 artwork: only the Creator, Design and Approvers (D44, D53). It gives Design nothing
+ * else of the order before Phase 2, and there is no blanket administrative or reader access.
+ */
 export function seesArtwork(user: AuthUser, ctx: OrderCtx) {
   const cycle = ctx.template.artworkPreparation;
   return (
     !!cycle &&
     (inSlot(ctx, cycle.creator, user.id) ||
       user.teams.includes(cycle.design) ||
-      user.teams.includes(cycle.review) ||
       isApprover(user, ctx))
-  );
-}
-
-export function artworkNeedsSubmission(user: AuthUser, ctx: OrderCtx) {
-  const cycle = ctx.template.artworkPreparation;
-  return (
-    !!cycle &&
-    !isApprover(user, ctx) &&
-    !inSlot(ctx, cycle.creator, user.id) &&
-    !user.teams.includes(cycle.design)
   );
 }
 

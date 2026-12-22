@@ -1,5 +1,5 @@
 import { IdParam, viewableInline } from '@docflow/shared';
-import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import {
@@ -7,17 +7,9 @@ import {
   artworkFiles,
   employees,
   holderIntervals,
-  orders,
-  orderSlotPeople,
   orderEvents,
 } from '../db/schema.js';
-import {
-  artworkNeedsSubmission,
-  canSeeOrder,
-  hasApproverRole,
-  inSlot,
-  seesArtwork,
-} from '../engine/access.js';
+import { canSeeOrder, hasApproverRole, inSlot, seesArtwork } from '../engine/access.js';
 import { loadCtxs, type OrderCtx } from '../engine/engine.js';
 import { claimUploads, prepareFiles, removeUploadObjects } from '../engine/files.js';
 import { badRequest, conflict, forbidden, notFound } from '../errors.js';
@@ -38,10 +30,9 @@ function allowed(
   routes: Record<string, Record<string, string>>,
   state: string,
   design: boolean,
-  regulation: boolean,
   creator: boolean,
 ) {
-  const holder = state === 'DESIGN' ? design : state === 'REGULATION' ? regulation : creator;
+  const holder = state === 'DESIGN' ? design : creator;
   return holder ? Object.keys(routes[state] ?? {}) : [];
 }
 function coverFor(r: typeof requests.$inferSelect, ctx: OrderCtx) {
@@ -54,46 +45,6 @@ export const artworkRoutes: FastifyPluginAsyncZod<
 > = async (app, { db, limits, storage }) => {
   const url = '/v1/orders/:id/artwork';
   const config = perUserLimit(limits.userActionsPerMinute);
-  app.get(
-    '/v1/artwork-work',
-    { schema: { querystring: z.object({ cover: z.literal('yes').optional() }) } },
-    async (req) => {
-      const user = currentUser(req);
-      const rows = await db
-        .select({
-          orderId: orders.id,
-          ref: orders.ref,
-          requestId: requests.id,
-          productName: requests.productName,
-          state: requests.state,
-          // When it last changed hands (D51)
-          since: sql<
-            string | null
-          >`(select max(e.created_at) from order_events e where e.order_id = ${orders.id} and e.type = 'CBM_ARTWORK' and e.details->>'requestId' = ${requests.id}::text)`,
-          // What the Creator attached to work from (D49)
-          documents: sql<number>`(select count(*)::int from artwork_files f where f.request_id = ${requests.id} and f.version = 0)`,
-        })
-        .from(requests)
-        .innerJoin(orders, eq(orders.id, requests.orderId))
-        .where(
-          and(
-            eq(orders.status, 'ACTIVE'),
-            req.query.cover === 'yes' && hasApproverRole(user)
-              ? sql`${requests.state} <> 'ACCEPTED'`
-              : or(
-                  user.teams.includes('DESIGN') ? eq(requests.state, 'DESIGN') : undefined,
-                  user.teams.includes('REGULATION') ? eq(requests.state, 'REGULATION') : undefined,
-                  and(
-                    inArray(requests.state, ['CLARIFY', 'CREATOR']),
-                    sql`exists(select 1 from ${orderSlotPeople} s where s.order_id=${orders.id} and s.employee_id=${user.id} and s.slot='CREATOR')`,
-                  ),
-                ),
-          ),
-        )
-        .orderBy(asc(requests.createdAt));
-      return rows.map((r) => ({ ...r, since: r.since ? new Date(r.since).toISOString() : null }));
-    },
-  );
   app.post(
     url,
     {
@@ -196,7 +147,7 @@ export const artworkRoutes: FastifyPluginAsyncZod<
         body: z.strictObject({
           revision: z.number().int().positive(),
           coverToken: z.string().max(512).optional(),
-          action: z.enum(['ASK', 'ANSWER', 'SUBMIT', 'APPROVE', 'RETURN', 'ACCEPT']),
+          action: z.enum(['ASK', 'ANSWER', 'SUBMIT', 'RETURN']),
           comment: z.string().trim().max(4000).optional(),
           files: z
             .array(
@@ -222,7 +173,7 @@ export const artworkRoutes: FastifyPluginAsyncZod<
           .select()
           .from(requests)
           .where(and(eq(requests.orderId, id), eq(requests.id, requestId)));
-        if (!row || (artworkNeedsSubmission(user, ctx) && !row.version)) throw notFound('Artwork');
+        if (!row) throw notFound('Artwork');
         if (ctx.order.status !== 'ACTIVE' || row.revision !== input.revision)
           throw conflict('STALE_ARTWORK', 'Artwork changed. Refresh and try again.');
 
@@ -230,14 +181,13 @@ export const artworkRoutes: FastifyPluginAsyncZod<
           cycle.routes,
           row.state,
           user.teams.includes(cycle.design),
-          user.teams.includes(cycle.review),
           inSlot(ctx, cycle.creator, user.id),
         );
         if (!actual.includes(input.action)) {
           if (
             !hasApproverRole(user) ||
             !input.coverToken ||
-            !allowed(cycle.routes, row.state, true, true, true).includes(input.action)
+            !allowed(cycle.routes, row.state, true, true).includes(input.action)
           )
             throw forbidden();
           if (input.coverToken !== coverFor(row, ctx))
@@ -287,12 +237,7 @@ export const artworkRoutes: FastifyPluginAsyncZod<
           await tx.insert(orderEvents).values({
             orderId: id,
             actorId: user.id,
-            actingAs:
-              row.state === 'DESIGN'
-                ? cycle.design
-                : row.state === 'REGULATION'
-                  ? cycle.review
-                  : cycle.creator,
+            actingAs: row.state === 'DESIGN' ? cycle.design : cycle.creator,
             type: 'CBM_ARTWORK',
             comment: input.comment,
             details: { requestId, action: input.action, productName: row.productName, version },
@@ -323,16 +268,13 @@ export const artworkRoutes: FastifyPluginAsyncZod<
           key: artworkFiles.fileKey,
           name: artworkFiles.fileName,
           mime: artworkFiles.fileMime,
-          submitted: requests.version,
         })
         .from(artworkFiles)
         .innerJoin(requests, eq(requests.id, artworkFiles.requestId))
         .where(
           and(eq(requests.orderId, id), eq(requests.id, requestId), eq(artworkFiles.id, fileId)),
         );
-      // Regulation joins a request, its reference documents included, once a set is submitted
-      if (!f || (!f.submitted && artworkNeedsSubmission(currentUser(req), ctx)))
-        throw notFound('Artwork');
+      if (!f) throw notFound('Artwork');
       // Same short-lived plain link as every other document, so View and Download work as
       // ordinary browser navigations (no CORS dependency on the storage bucket).
       const link = await storage.presignGet(f.key, {
@@ -352,12 +294,8 @@ export const artworkRoutes: FastifyPluginAsyncZod<
     const rows = await db
       .select()
       .from(requests)
-      .where(
-        and(
-          eq(requests.orderId, ctx.order.id),
-          artworkNeedsSubmission(currentUser(req), ctx) ? sql`${requests.version}>0` : undefined,
-        ),
-      );
+      .where(eq(requests.orderId, ctx.order.id))
+      .orderBy(asc(requests.createdAt));
     if (!rows.length && !canSeeOrder(currentUser(req), ctx)) throw notFound('Artwork');
     const files = rows.length
       ? await db
@@ -393,16 +331,17 @@ export const artworkRoutes: FastifyPluginAsyncZod<
     const user = currentUser(req);
     return rows.map((r) => ({
       ...r,
+      // Design reads the order's number here: the order itself is closed to them in Phase 1
+      ref: ctx.order.ref,
       coverToken: hasApproverRole(user) && ctx.order.status === 'ACTIVE' ? coverFor(r, ctx) : null,
       coverActions:
         hasApproverRole(user) && ctx.order.status === 'ACTIVE'
-          ? allowed(cycle.routes, r.state, true, true, true).filter(
+          ? allowed(cycle.routes, r.state, true, true).filter(
               (a) =>
                 !allowed(
                   cycle.routes,
                   r.state,
                   user.teams.includes(cycle.design),
-                  user.teams.includes(cycle.review),
                   inSlot(ctx, cycle.creator, user.id),
                 ).includes(a),
             )
@@ -415,7 +354,6 @@ export const artworkRoutes: FastifyPluginAsyncZod<
               cycle.routes,
               r.state,
               user.teams.includes(cycle.design),
-              user.teams.includes(cycle.review),
               inSlot(ctx, cycle.creator, user.id),
             )
           : [],

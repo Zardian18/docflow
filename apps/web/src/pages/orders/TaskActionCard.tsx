@@ -272,11 +272,22 @@ export function TaskActionCard({
         <div className="flex flex-col gap-1">
           <ArtworkWaits waits={task.artwork} />
           <p className="text-muted-foreground text-[13px]">
-            You can send the CBM once every artwork request is accepted.
+            You can send the CBM once Design sends the artwork back.
           </p>
         </div>
       )}
 
+      {step.key === template.artworkPreparation?.parent &&
+        task.side === 'SUBMITTER' &&
+        !task.coverToken && (
+          <p className="text-muted-foreground text-[13px]">
+            Need artwork first?{' '}
+            <a href="#cbm-artwork" className="text-primary hover:underline">
+              Request it from Design in the chain below
+            </a>
+            .
+          </p>
+        )}
       {task.coverToken && (
         <p className="text-sm font-medium">Optional cover for {task.holder?.label}</p>
       )}

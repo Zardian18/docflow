@@ -74,20 +74,18 @@ export const Holder = z.object({
 export type Holder = z.infer<typeof Holder>;
 
 /**
- * Artwork requested during CBM preparation and not accepted yet (D51): who has it, how many
+ * Artwork requested during CBM preparation and not back with the Creator (D51, D53): who has it, how many
  * requests, and since when (the longest-waiting one). For tracking; says nothing about content.
  */
 export const ArtworkWait = z.object({
-  state: z.enum(['DESIGN', 'REGULATION', 'CLARIFY', 'CREATOR']),
+  state: z.enum(['DESIGN', 'CLARIFY']),
   count: z.number().int().positive(),
   since: Instant,
 });
 export type ArtworkWait = z.infer<typeof ArtworkWait>;
 export const ARTWORK_WAIT_LABEL: Record<ArtworkWait['state'], { title: string; holder: string }> = {
   DESIGN: { title: 'Artwork requested', holder: 'Design team' },
-  REGULATION: { title: 'Artwork being checked', holder: 'Regulation team' },
   CLARIFY: { title: 'Design asked a question', holder: 'Creator' },
-  CREATOR: { title: 'Artwork ready to accept', holder: 'Creator' },
 };
 
 export const OrderSummary = z.object({
@@ -166,7 +164,7 @@ export const TaskView = z.object({
   held: Clock,
   /** The CBM step while artwork is out: who really has it (D51) */
   artwork: z.array(ArtworkWait).default([]),
-  /** The CBM step once all artwork was accepted: since when it is back with the Creator */
+  /** The CBM step once all artwork came back: since when it is with the Creator again */
   backSince: Instant.nullable().default(null),
   /** What the signed-in person can do on it now */
   actions: z.array(z.string()),

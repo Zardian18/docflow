@@ -16,7 +16,7 @@ import {
   type TaskView,
   type Team,
 } from '@docflow/shared';
-import { and, asc, desc, eq, gt, ne, sql, inArray, isNull, isNotNull } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, ne, inArray, isNull, isNotNull } from 'drizzle-orm';
 import type { AuthUser } from '../auth/sessions.js';
 import type { Db } from '../db/client.js';
 import {
@@ -48,7 +48,6 @@ import {
   currentPhase,
   seesPhase,
   seesArtwork,
-  artworkNeedsSubmission,
   type AudienceMembers,
 } from './access.js';
 import { dayCount, heldClock, localDay, sinceClock } from './clock.js';
@@ -590,11 +589,7 @@ export async function orderTimeline(
     .where(
       and(
         eq(orderEvents.orderId, orderId),
-        !seesArtwork(user, ctx)
-          ? ne(orderEvents.type, 'CBM_ARTWORK')
-          : artworkNeedsSubmission(user, ctx)
-            ? sql`(${orderEvents.type} <> 'CBM_ARTWORK' or exists (select 1 from ${artworkRequests} r where r.order_id=${orderEvents.orderId} and r.id::text=${orderEvents.details}->>'requestId' and r.version>0))`
-            : undefined,
+        !seesArtwork(user, ctx) ? ne(orderEvents.type, 'CBM_ARTWORK') : undefined,
       ),
     )
     .orderBy(desc(orderEvents.createdAt), desc(orderEvents.id));

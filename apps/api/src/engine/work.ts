@@ -1,4 +1,5 @@
 import {
+  ARTWORK_WAIT_LABEL,
   findTemplate,
   slotLabel,
   stepOf,
@@ -15,6 +16,7 @@ import type { z } from 'zod';
 import type { AuthUser } from '../auth/sessions.js';
 import type { Db } from '../db/client.js';
 import {
+  artworkRequests,
   reminderDismissals,
   buyers,
   documents,
@@ -35,6 +37,8 @@ import { privacyForMany, reviewDocsFor } from './views.js';
 type Query = z.output<typeof WorkQuery>;
 
 interface Row extends Record<string, unknown> {
+  /** A Phase 1 artwork request with Design, not a workflow task (D53) */
+  request?: boolean;
   run: number;
   overdue: boolean;
   dismissed: boolean;
@@ -113,6 +117,64 @@ function taskTitle(r: Row) {
     : step.title;
 }
 
+/**
+ * Phase 1 artwork requests waiting for Design (D53), as rows beside their other work. The
+ * buyer is named only to someone who may open the order; Design can't until Phase 2.
+ */
+async function artworkRows(db: Db, user: AuthUser): Promise<Array<Row & { cover: boolean }>> {
+  const mine = user.teams.includes('DESIGN');
+  if (!mine && !hasApproverRole(user)) return [];
+  const open = await db
+    .select({ request: artworkRequests, order: orders, buyer: buyers })
+    .from(artworkRequests)
+    .innerJoin(orders, eq(orders.id, artworkRequests.orderId))
+    .innerJoin(buyers, eq(buyers.id, orders.buyerId))
+    .where(and(eq(artworkRequests.state, 'DESIGN'), eq(orders.status, 'ACTIVE')));
+  const ids = [...new Set(open.map((r) => r.order.id))];
+  const [progress, ctxs] = await Promise.all([artworkProgress(db, ids), loadCtxs(db, ids)]);
+  return open.flatMap(({ request, order, buyer }) => {
+    const p = progress.get(order.id)?.requests.get(request.id);
+    const cycle = findTemplate(order.templateKey, order.templateVersion).artworkPreparation;
+    if (!p || !cycle) return [];
+    const named = canSeeOrder(user, ctxs.get(order.id)!);
+    const now = Date.now();
+    const ms = p.design.reduce(
+      (sum, i) => sum + (i.endedAt?.getTime() ?? now) - i.startedAt.getTime(),
+      0,
+    );
+    return [
+      {
+        request: true,
+        cover: !mine,
+        overdue: false,
+        dismissed: false,
+        interval_id: p.handedOver,
+        task_id: request.id,
+        order_id: order.id,
+        number: order.number,
+        ref: order.ref,
+        buyer_id: named ? buyer.id : '',
+        buyer_name: named ? buyer.name : '',
+        step_key: cycle.parent,
+        phase: 1,
+        run: 1,
+        product_name: request.productName,
+        tag: null,
+        holder_team: cycle.design,
+        holder_slot: null,
+        side: null,
+        template_key: order.templateKey,
+        template_version: order.templateVersion,
+        waiting_since: p.since,
+        held_seconds: ms / 1000,
+        held_since: p.design[0]?.startedAt ?? p.since,
+        production_started_at: null,
+        chain_started_at: null,
+      },
+    ];
+  });
+}
+
 /** What waits for this person across their teams and named slots. */
 export async function myWork(db: Db, user: AuthUser, query: Query): Promise<WorkResponse> {
   // Keep private messages in the inbox even after opening them.
@@ -171,7 +233,7 @@ export async function myWork(db: Db, user: AuthUser, query: Query): Promise<Work
   const ctxOf = await loadCtxs(db, [
     ...new Set([...candidates.map((r) => r.order_id), ...shared.map((n) => n.orderId)]),
   ]);
-  const all = candidates.flatMap((r) => {
+  const tasksForMe = candidates.flatMap((r) => {
     const ctx = ctxOf.get(r.order_id);
     const task = ctx?.tasks.find((t) => t.id === r.task_id);
     if (
@@ -187,6 +249,7 @@ export async function myWork(db: Db, user: AuthUser, query: Query): Promise<Work
     const mode = taskAccess(user, ctx, task);
     return mode ? [{ ...r, cover: mode === 'cover' }] : [];
   });
+  const all = [...tasksForMe, ...(await artworkRows(db, user))];
   const keep = (r: Row & { cover: boolean }) => {
     if ((query.tab === 'COVER') !== r.cover) return false;
     if (query.tab === 'NAMED' && !r.holder_slot) return false;
@@ -226,7 +289,7 @@ export async function myWork(db: Db, user: AuthUser, query: Query): Promise<Work
   const shown = all.filter(keep);
 
   // The latest document each step is about, so it opens straight from the dashboard (D27)
-  const orderIds = [...new Set(shown.map((r) => r.order_id))];
+  const orderIds = [...new Set(shown.filter((r) => !r.request).map((r) => r.order_id))];
   const pending = all.filter((r) => !r.cover && r.overdue && !r.dismissed);
   const dashboardOrderIds = [
     ...new Set([...orderIds, ...pending.map((r) => r.order_id), ...shared.map((n) => n.orderId)]),
@@ -266,12 +329,12 @@ export async function myWork(db: Db, user: AuthUser, query: Query): Promise<Work
       const asSlot = r.holder_slot;
       return {
         taskId: r.task_id,
-        phase3Tracker: trackers.get(r.order_id) ?? null,
+        phase3Tracker: r.request ? null : (trackers.get(r.order_id) ?? null),
         orderId: r.order_id,
         orderRef: r.ref,
         buyerName: r.buyer_name,
         stepKey: r.step_key,
-        title: taskTitle(r),
+        title: r.request ? ARTWORK_WAIT_LABEL.DESIGN.title : taskTitle(r),
         phase: r.phase,
         productName: r.product_name,
         tag: r.tag,
@@ -293,13 +356,15 @@ export async function myWork(db: Db, user: AuthUser, query: Query): Promise<Work
             : [],
         trackerA: sinceClock(r.production_started_at ? new Date(r.production_started_at) : null),
         trackerB: sinceClock(r.chain_started_at ? new Date(r.chain_started_at) : null),
-        actions: actionsOfKind(step.kind, r.side),
-        documents: reviewDocsFor(
-          user,
-          ctxOf.get(r.order_id)!,
-          { id: r.task_id, stepKey: r.step_key },
-          docsOf.get(r.order_id) ?? [],
-        ),
+        actions: r.request ? ['SUBMIT'] : actionsOfKind(step.kind, r.side),
+        documents: r.request
+          ? []
+          : reviewDocsFor(
+              user,
+              ctxOf.get(r.order_id)!,
+              { id: r.task_id, stepKey: r.step_key },
+              docsOf.get(r.order_id) ?? [],
+            ),
       };
     });
 
@@ -349,7 +414,7 @@ export async function myWork(db: Db, user: AuthUser, query: Query): Promise<Work
     tabs,
     buyers: uniq(
       all
-        .filter((r) => (query.tab === 'COVER') === r.cover)
+        .filter((r) => (query.tab === 'COVER') === r.cover && r.buyer_id)
         .map((r) => ({ id: r.buyer_id, name: r.buyer_name })),
     ),
     notices: shared.filter(stillShared).map(({ audienceId: _audience, marketingFile, ...n }) => ({
