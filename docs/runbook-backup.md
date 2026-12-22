@@ -51,7 +51,12 @@ Use this when data was lost or damaged, e.g. by a bad migration, a mistaken rese
    ```sh
    pg_restore --no-owner --no-privileges --exit-on-error --dbname "<direct connection string>" docflow.dump
    ```
-   It prints nothing on success.
+   It prints nothing on success. If it stops with `unrecognized parameter "pg_attver"` (a Neon-only column setting, in backups since about 22 Nov 2026), start again with an empty database and restore through this filter instead, in Git Bash:
+   ```sh
+   pg_restore --no-owner --no-privileges --file=- docflow.dump \
+     | sed -E '/^ALTER TABLE ONLY [^ ]+ ALTER COLUMN [^ ]+ SET \(pg_attver=[0-9]+\);\r?$/d' \
+     | psql "<direct connection string>" -Xq -v ON_ERROR_STOP=1 --single-transaction
+   ```
 5. **Point the API at it.** Render → `docflow` service → **Environment**. In both `DATABASE_URL` (pooled host) and `DATABASE_URL_DIRECT` (direct host), change only the database name at the end to `docflow_restored`, then **Save, rebuild and deploy**. On start, the container runs migrations (nothing to do on a backup from the current version).
 6. **Check:**
    - sign in;

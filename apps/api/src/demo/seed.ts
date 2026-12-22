@@ -395,6 +395,7 @@ export function demoDriver(
        where buyer_id = ${buyerIds[buyerKey]} and slot = 'MARKETING' order by ordinal limit 1`);
     const id = await createOrder(
       db,
+      storage,
       mode === 'gallery' ? users.rohan! : users[await person(mkt[0]!.id)]!,
       OrderCreate.parse({ buyerId: buyerIds[buyerKey], notes, slots: gallerySlots }),
     );

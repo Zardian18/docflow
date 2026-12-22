@@ -176,6 +176,13 @@
       "when": 1796461634284,
       "tag": "0024_cbm_artwork",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797931139001,
+      "tag": "0025_order_brief",
+      "breakpoints": true
     }
   ]
 }

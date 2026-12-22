@@ -226,4 +226,102 @@ describe.skipIf(!TEST_DB_URL)('buyer chains, order numbers and documents to revi
     await ok('appr3', chain.id, { action: 'APPROVE' });
     expect((await task('pi_approval')).side).toBe('head');
   });
+
+  const startOrder = async (body: object) => {
+    const res = await as.mkt!.post('/v1/orders', { buyerId: ids.buyer, ...body });
+    expect(res.statusCode, res.body).toBe(201);
+    orderId = res.json().id;
+  };
+  /** From a new order to Marketing's approval of the PI: Approver 1 is next */
+  const toApprover1 = async () => {
+    const cbm = await task('cbm');
+    await ok('creator', cbm.id, {
+      action: 'SUBMIT',
+      uploads: [await upload('creator', 'CBM', 'cbm.pdf')],
+    });
+    await ok('mkt', cbm.id, { action: 'CONFIRM' });
+    await ok('mkt', (await task('cbm_buyer_confirmed')).id, { action: 'LOG' });
+    await ok('creator', (await task('pi')).id, {
+      action: 'COMPLETE',
+      products: ['Prod A'],
+      uploads: [await upload('creator', 'PI_FULL', 'pi.pdf')],
+    });
+    const chain = (await task('pi_approval')).id;
+    await ok('mkt', chain, { action: 'APPROVE' });
+    return chain;
+  };
+
+  it('Marketing’s optional document and note reach the Creator on the CBM step (D48)', async () => {
+    const { uploadId } = await upload('mkt', 'ORDER_BRIEF', 'request.pdf');
+    await startOrder({ uploadId, notes: 'Two pallets' });
+    const cbm = await task('cbm', 'creator');
+    expect(cbm.incomingComment).toBe('Two pallets');
+    expect(cbm.reviewDocs).toMatchObject([{ kind: 'ORDER_BRIEF', fileName: 'request.pdf' }]);
+    const work = (await as.creator!.get('/v1/work')).json();
+    expect(
+      work.items.find((i: { orderId: string }) => i.orderId === orderId).documents,
+    ).toMatchObject([{ kind: 'ORDER_BRIEF' }]);
+    const link = await as.creator!.get(`/v1/documents/${cbm.reviewDocs[0]!.id}/file`);
+    expect(link.statusCode).toBe(200);
+    const events = (await as.creator!.get(`/v1/orders/${orderId}/timeline`)).json();
+    expect(events.find((e: { type: string }) => e.type === 'ORDER_CREATED')).toMatchObject({
+      details: { documents: [{ kind: 'ORDER_BRIEF', fileName: 'request.pdf' }] },
+    });
+    // The same upload can't start a second order, and nobody can use someone else's
+    for (const id of [uploadId, (await upload('creator', 'ORDER_BRIEF', 'x.pdf')).uploadId]) {
+      const res = await as.mkt!.post('/v1/orders', { buyerId: ids.buyer, uploadId: id });
+      expect(res.statusCode).toBe(400);
+    }
+  });
+
+  it('keeps Marketing’s document from teams that can see the order (D48)', async () => {
+    const id = await createEmployee(db, { name: 'acc', email: 'acc@t.co', teams: ['ACCOUNTS'] });
+    expect(id).toBeTruthy();
+    as.acc = await new Client(app).login('acc@t.co');
+    const seen = await detail('acc');
+    expect(seen.documents).toEqual([]);
+    const doc = (await detail('creator')).documents[0]!;
+    expect((await as.acc.get(`/v1/documents/${doc.id}/file`)).statusCode).toBe(404);
+  });
+
+  it('without an Approver 2 the PI is approved after Approver 1; Approver 1 is required (D48)', async () => {
+    const missing = await as.mkt!.post('/v1/orders', {
+      buyerId: ids.buyer,
+      slots: [{ slot: 'PI_APPROVER', employeeIds: [] }],
+    });
+    expect(missing.statusCode).toBe(400);
+    expect(missing.json().details.slots).toEqual({ PI_APPROVER: 'Choose someone' });
+
+    // Removed on this order, although the buyer's default chain names one
+    await startOrder({
+      slots: [
+        { slot: 'PI_HEAD', employeeIds: [] },
+        { slot: 'PAY_HEAD', employeeIds: [] },
+      ],
+    });
+    expect(slotOf(await detail(), 'PI_HEAD').people).toEqual([]);
+    const chain = await toApprover1();
+    expect((await task('pi_approval')).side).toBe('approver');
+    await ok('appr1', chain, { action: 'APPROVE' });
+    expect((await task('pi_approval')).status).toBe('DONE');
+    expect((await task('pi_no_rates')).status).toBe('OPEN');
+  });
+
+  it('Marketing can remove or add Approver 2 until that stage starts, never Approver 1 (D48)', async () => {
+    await startOrder({});
+    expect((await putSlot('mkt', 'PI_APPROVER', { employeeIds: [], gate: 'ALL' })).statusCode).toBe(
+      400,
+    );
+    expect((await putSlot('mkt', 'PI_HEAD', { employeeIds: [], gate: 'ALL' })).statusCode).toBe(
+      204,
+    );
+    const chain = await toApprover1();
+    expect(
+      (await putSlot('mkt', 'PI_HEAD', { employeeIds: [ids.head], gate: 'ALL' })).statusCode,
+    ).toBe(204);
+    await ok('appr1', chain, { action: 'APPROVE' });
+    expect((await task('pi_approval')).side).toBe('head');
+    await ok('head', chain, { action: 'APPROVE' });
+    expect((await task('pi_approval')).status).toBe('DONE');
+  });
 });

@@ -113,14 +113,19 @@ export interface SlotPeople {
  */
 export function slotProblems(
   slots: readonly SlotPeople[],
-  { requireAll, retiredSlots = [] }: { requireAll: boolean; retiredSlots?: Slot[] },
+  {
+    requireAll,
+    retiredSlots = [],
+    optionalSlots = [],
+  }: { requireAll: boolean; retiredSlots?: Slot[]; optionalSlots?: Slot[] },
 ): Partial<Record<Slot, string>> {
   const problems: Partial<Record<Slot, string>> = {};
   const people = (slot: Slot) => slots.find((s) => s.slot === slot)?.employeeIds ?? [];
   for (const slot of SLOTS) {
     if (retiredSlots.includes(slot)) continue;
     const ids = people(slot);
-    if (requireAll && ids.length === 0) problems[slot] = 'Choose someone';
+    if (requireAll && ids.length === 0 && !optionalSlots.includes(slot))
+      problems[slot] = 'Choose someone';
     if (!SLOT_INFO[slot].multiple && ids.length > 1) problems[slot] = 'Choose one person';
     if (new Set(ids).size !== ids.length) problems[slot] = 'A person is listed twice';
   }

@@ -79,6 +79,8 @@ function sentence(e: OrderEvent, step: string, product: string | null, template:
     case 'SLOT_PERSON_REPLACED':
       return `Replaced a named person (${roleLabel(String(d.slot), template)})`;
     case 'SLOT_CHANGED': {
+      if (Array.isArray(d.to) && d.to.length === 0)
+        return `Removed ${roleLabel(String(d.slot), template)} from this order`;
       const gate = d.gate === 'ANY' ? 'any one is enough' : 'all must approve';
       return `Changed ${roleLabel(String(d.slot), template)} for this order (${gate})`;
     }

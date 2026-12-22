@@ -103,6 +103,7 @@ export function ChangeSlotDialog({
   onClose: () => void;
 }) {
   const template = findTemplate(order.templateKey, order.templateVersion);
+  const optional = !!template.optionalSlots?.includes(slot);
   const id = useId();
   const current = order.slots.find((s) => s.slot === slot)!;
   const [value, setValue] = useState<SlotValue[]>([
@@ -131,7 +132,7 @@ export function ChangeSlotDialog({
     save.error instanceof ApiError && save.error.code === 'INVALID_SLOTS'
       ? ((save.error.details as { slots?: Record<string, string> })?.slots ?? {})
       : {};
-  const local = value[0]!.people.length === 0 ? { [slot]: 'Choose someone' } : {};
+  const local = value[0]!.people.length === 0 && !optional ? { [slot]: 'Choose someone' } : {};
   const problems = {
     ...slotValueProblems(value, false),
     ...local,
@@ -145,6 +146,7 @@ export function ChangeSlotDialog({
           <DialogDescription>
             For this order only. Add or remove people, and choose whether all of them must approve
             or any one is enough.
+            {optional && ' Leave it empty to skip this approval.'}
           </DialogDescription>
         </DialogHeader>
         <FormError

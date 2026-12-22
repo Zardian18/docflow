@@ -9,6 +9,7 @@ import {
   SLOT_INFO,
   SLOTS,
   slotProblems,
+  stageSkipped,
   stepOf,
   TAG_LABEL,
   TEAM_LABEL,
@@ -26,6 +27,7 @@ import {
   type Template,
 } from '@docflow/shared';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import type { AuthUser } from '../auth/sessions.js';
 import type { Db, Tx } from '../db/client.js';
@@ -652,7 +654,11 @@ export async function checkSlots(
   template?: Template,
 ) {
   const list = SLOTS.map((slot) => ({ slot, employeeIds: slots.get(slot) ?? [] }));
-  const problems = slotProblems(list, { requireAll, retiredSlots: template?.retiredSlots ?? [] });
+  const problems = slotProblems(list, {
+    requireAll,
+    retiredSlots: template?.retiredSlots,
+    optionalSlots: template?.optionalSlots,
+  });
   const caps = await peopleWithCapability(tx, [...new Set(list.flatMap((s) => s.employeeIds))]);
   for (const { slot, employeeIds } of list) {
     for (const id of employeeIds) {
@@ -688,11 +694,42 @@ async function freshRef(tx: Tx, number: number) {
 
 /**
  * Marketing creates an order (Q2). The chain comes from the buyer's default (D27), and
- * Marketing can change its people and ALL/ANY settings for this order only (Q61).
+ * Marketing can change its people and ALL/ANY settings for this order only (Q61). A document
+ * and a note for the Creator are optional (D48).
  */
-export async function createOrder(db: Db, user: AuthUser, input: CreateInput) {
+export async function createOrder(
+  db: Db,
+  storage: StorageService,
+  user: AuthUser,
+  input: CreateInput,
+) {
   if (!user.capabilities.includes('MARKETING')) throw forbidden();
-  return db.transaction(async (tx) => {
+  const orderId = randomUUID();
+  const { files, discard } = await prepareFiles(
+    db,
+    storage,
+    user.id,
+    orderId,
+    input.uploadId ? [{ uploadId: input.uploadId, kind: 'ORDER_BRIEF' as const }] : [],
+  );
+  try {
+    await insertOrder(db, user, input, orderId, files);
+  } catch (err) {
+    await discard();
+    throw err;
+  }
+  await removeUploadObjects(storage, files);
+  return orderId;
+}
+
+async function insertOrder(
+  db: Db,
+  user: AuthUser,
+  input: CreateInput,
+  orderId: string,
+  files: PreparedFile[],
+) {
+  await db.transaction(async (tx) => {
     const [buyer] = await tx.select().from(buyers).where(eq(buyers.id, input.buyerId));
     if (!buyer?.isActive) throw badRequest('BUYER_UNAVAILABLE', 'Choose an active buyer.');
 
@@ -721,6 +758,7 @@ export async function createOrder(db: Db, user: AuthUser, input: CreateInput) {
     const [created] = await tx
       .insert(orders)
       .values({
+        id: orderId,
         // Replaced right below, once the sequence has given this order its number
         ref: `new-${crypto.randomUUID()}`,
         buyerId: buyer.id,
@@ -731,8 +769,7 @@ export async function createOrder(db: Db, user: AuthUser, input: CreateInput) {
       })
       .returning();
     const ref = await freshRef(tx, created!.number);
-    await tx.update(orders).set({ ref }).where(eq(orders.id, created!.id));
-    const orderId = created!.id;
+    await tx.update(orders).set({ ref }).where(eq(orders.id, orderId));
     await tx
       .insert(orderSlotPeople)
       .values(
@@ -748,6 +785,12 @@ export async function createOrder(db: Db, user: AuthUser, input: CreateInput) {
       gate: gateFor(slot),
     }));
     await tx.insert(orderSlotGates).values(gateRows);
+    const docs = await attachFiles(tx, files, {
+      orderId,
+      taskId: null,
+      roundId: null,
+      userId: user.id,
+    });
     const sourceEventId = await logEvent(tx, {
       orderId,
       type: 'ORDER_CREATED',
@@ -760,11 +803,13 @@ export async function createOrder(db: Db, user: AuthUser, input: CreateInput) {
         template: `${template.key} v${template.version}`,
         slots: Object.fromEntries(slots),
         gates: Object.fromEntries(gateRows.map((g) => [g.slot, g.gate])),
+        ...(docs.length
+          ? { documents: docs.map(({ id, kind, fileName }) => ({ id, kind, fileName })) }
+          : {}),
       },
     });
     const ctx = await loadCtx(tx, orderId, true);
     await advance(tx, ctx, sourceEventId);
-    return orderId;
   });
 }
 
@@ -874,11 +919,13 @@ export async function updateOrderSlot(
     await tx
       .delete(orderSlotPeople)
       .where(and(eq(orderSlotPeople.orderId, orderId), eq(orderSlotPeople.slot, slot)));
-    await tx
-      .insert(orderSlotPeople)
-      .values(
-        input.employeeIds.map((employeeId, ordinal) => ({ orderId, slot, employeeId, ordinal })),
-      );
+    // Empty is allowed only for an optional slot (checked above): its stage is skipped
+    if (input.employeeIds.length > 0)
+      await tx
+        .insert(orderSlotPeople)
+        .values(
+          input.employeeIds.map((employeeId, ordinal) => ({ orderId, slot, employeeId, ordinal })),
+        );
     await tx
       .insert(orderSlotGates)
       .values({ orderId, slot, gate: input.gate })
@@ -1912,7 +1959,10 @@ async function maybeFinishStage(
         : people.length > 0 && people.every((id) => approvers.has(id));
   }
   if (!done) return;
-  const next = step.stages[index + 1];
+  // An optional approver nobody was named for is skipped (D48)
+  const next = step.stages
+    .slice(index + 1)
+    .find((s) => !stageSkipped(ctx.template, s, (slot) => !!ctx.slots.get(slot)?.length));
   if (next) {
     task.side = next.key;
     await handOver(tx, task, actorHolder(next.actor), 'NEXT_STAGE', sourceEventId);
