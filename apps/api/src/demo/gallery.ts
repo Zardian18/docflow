@@ -325,7 +325,7 @@ export async function seedGallery(
       const ref = prefix + key;
       const original = (
         await tx.execute<{ id: string; ref: string }>(
-          sql`select o.id,o.ref from order_events e join orders o on o.id=e.order_id where e.type='ORDER_CREATED' and e.comment=${marker(key)} and e.actor_id=${users.rohan!.id} and o.buyer_id=${buyer.id} and o.template_version=9`,
+          sql`select o.id,o.ref from order_events e join orders o on o.id=e.order_id where e.type='ORDER_CREATED' and e.comment=${marker(key)} and e.actor_id=${users.rohan!.id} and o.buyer_id=${buyer.id} and o.template_version in (9, 10)`,
         )
       ).rows;
       if (original.length > 1) throw new Error(`Ambiguous creation marker: ${ref}`);

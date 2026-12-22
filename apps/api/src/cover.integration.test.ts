@@ -146,7 +146,7 @@ describe.skipIf(!TEST_DB_URL)('D36 optional operational cover', () => {
   });
   it('recognizes former Heads as the same role and uses distinct v8 stages without changing v7', async () => {
     const id = await createOrder();
-    expect((await detail('approver', id)).templateVersion).toBe(9);
+    expect((await detail('approver', id)).templateVersion).toBe(10);
     const me = await clients.formerHead.get('/v1/auth/me');
     expect(me.json().capabilities).toEqual(['APPROVER']);
     const pick = await clients.marketing.get('/v1/lookups/people?capability=APPROVER');
