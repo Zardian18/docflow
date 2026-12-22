@@ -9,8 +9,9 @@ import { and, asc, eq, or, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { withCapability } from '../auth/sessions.js';
-import { buyers, employeeCapabilities, employees } from '../db/schema.js';
+import { buyers, employeeCapabilities, employees, orders } from '../db/schema.js';
 import { buyerVisibleTo } from '../domain/buyer-access.js';
+import { visibleTo } from '../domain/order-access.js';
 import { notFound } from '../errors.js';
 import { currentUser, requireCapability, requireUser } from '../plugins/auth.js';
 import { slotsFor } from './buyers.js';
@@ -75,6 +76,15 @@ export const lookupRoutes: FastifyPluginAsyncZod<RouteDeps> = async (app, { db }
     },
     async (request) => {
       const { query } = request;
+      const user = currentUser(request);
+      const seesOrders = visibleTo(user);
+      // Names only of buyers whose orders this person sees, or for Marketing whose chain (D54)
+      const known =
+        seesOrders &&
+        or(
+          sql`exists (select 1 from ${orders} where ${orders.buyerId} = ${buyers.id} and ${seesOrders})`,
+          user.capabilities.includes('MARKETING') ? buyerVisibleTo(user) : undefined,
+        );
       const pattern = query.q ? prefixPattern(query.q) : undefined;
       return db
         .select({ id: buyers.id, name: buyers.name, code: buyers.code, country: buyers.country })
@@ -82,7 +92,7 @@ export const lookupRoutes: FastifyPluginAsyncZod<RouteDeps> = async (app, { db }
         .where(
           and(
             eq(buyers.isActive, true),
-            query.forOrder ? buyerVisibleTo(currentUser(request)) : undefined,
+            query.forOrder ? buyerVisibleTo(user) : known,
             pattern
               ? or(
                   sql`lower(${buyers.name}) like ${pattern}`,

@@ -296,6 +296,20 @@ describe.skipIf(!TEST_DB_URL)('buyer chains, order numbers and documents to revi
     // Marketing people don't see each other's orders
     expect((await as.mkt!.get('/v1/orders?q=Second')).json().total).toBe(0);
 
+    // The buyer filter names only buyers whose orders or chains a person already sees (D54)
+    await createEmployee(db, { name: 'des', email: 'des@t.co', teams: ['DESIGN'] });
+    as.des = await new Client(app).login('des@t.co');
+    for (const [who, expected] of [
+      ['mkt', ['Acme Imports', 'Unassigned Co']],
+      ['mkt2', ['Second Co', 'Unassigned Co']],
+      ['creator', ['Acme Imports', 'Second Co']],
+      ['des', []],
+      ['appr1', ['Acme Imports', 'Second Co', 'Unassigned Co']],
+      ['admin', ['Acme Imports', 'Second Co', 'Unassigned Co']],
+    ] as const)
+      expect(await names(who, '/v1/lookups/buyers'), who).toEqual(expected);
+    expect(await names('mkt', '/v1/lookups/buyers?q=Second')).toEqual([]);
+
     // Handing a buyer to a colleague moves it to them; saving a chain claims an unassigned one
     const handed = await as.mkt2!.put(`/v1/buyers/${second}`, {
       name: 'Second Co',

@@ -24,7 +24,6 @@ import {
   stepOf,
   findTemplate,
   viewableInline,
-  type Team,
 } from '@docflow/shared';
 import { and, asc, count, desc, eq, gte, inArray, lte, or, sql, type SQL } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -78,6 +77,7 @@ import {
   visibleCtx,
 } from '../engine/views.js';
 import { dismissReminder, markNoticeRead, myWork } from '../engine/work.js';
+import { visibleTo } from '../domain/order-access.js';
 import { artworkRoutes } from './artwork.js';
 import { notFound } from '../errors.js';
 import { currentUser, requireUser } from '../plugins/auth.js';
@@ -86,26 +86,6 @@ import { perUserLimit, type RouteDeps } from './deps.js';
 import { containsPattern } from './query-helpers.js';
 
 const FILE_LINK_SECONDS = 5 * 60;
-
-/**
- * Orders this person may list (§4.8): Admin all; named people theirs; team members once the
- * order reaches the phase their team joins in. Uses the current template's phases.
- */
-function visibleTo(user: AuthUser): SQL | undefined {
-  // Admin, Approvers see every order (D30)
-  if (
-    user.capabilities.includes('ADMIN') ||
-    user.capabilities.includes('APPROVER') ||
-    user.capabilities.includes('HEAD_APPROVER')
-  )
-    return undefined;
-  const named = sql`(${orders.createdBy} = ${user.id} or exists (
-    select 1 from ${orderSlotPeople} s where s.order_id = ${orders.id} and s.employee_id = ${user.id}))`;
-  const phases = user.teams.map((t: Team) => CURRENT_TEMPLATE.teamVisibleFrom[t]);
-  if (phases.length === 0) return named;
-  const from = Math.min(...phases);
-  return sql`(${named} or (select coalesce(max(t.phase), 0) from ${tasks} t where t.order_id = ${orders.id}) >= ${from})`;
-}
 
 async function listOrders(db: Db, user: AuthUser, query: z.output<typeof OrderListQuery>) {
   const pattern = query.q ? containsPattern(query.q) : undefined;
