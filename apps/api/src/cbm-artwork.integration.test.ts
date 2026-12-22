@@ -333,6 +333,90 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
     expect((await clients.creator.get(`${url}/${b}/files/${fileId}`)).statusCode).toBe(404);
     expect((await submit()).statusCode).toBe(204);
   });
+  it('gives Design the Creator’s documents with the request, and nothing else of the order (D49)', async () => {
+    const brief = await clients.marketing.post('/v1/orders', {
+      buyerId,
+      notes: 'Marketing note',
+      uploadId: (await upload('marketing')).uploadId,
+    });
+    const id = brief.json().id as string;
+    const url = `/v1/orders/${id}/artwork`;
+    const body = {
+      preparation: (await cbmFor('creator', id)).waitingSince,
+      productName: 'Referenced bottle',
+      brief: 'See the attached files',
+    };
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const ticket = await clients.creator.post('/v1/uploads/presign', {
+      fileName: 'photo.png',
+      contentType: 'image/png',
+      size: png.length,
+    });
+    const image = ticket.json().uploadId as string;
+    const { rows } = await setup.db.execute<{ object_key: string }>(
+      sql`select object_key from uploads where id=${image}`,
+    );
+    storage.upload(rows[0]!.object_key, png, 'image/png');
+    // Someone else's upload is refused, and nothing is created
+    const foreign = [(await upload('design')).uploadId];
+    expect((await clients.creator.post(url, { ...body, uploadIds: foreign })).statusCode).toBe(400);
+    expect((await clients.creator.get(url)).json()).toEqual([]);
+    const created = await clients.creator.post(url, {
+      ...body,
+      uploadIds: [(await upload('creator')).uploadId, image],
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const requestId = created.json().id as string;
+
+    const queue = (await clients.design.get('/v1/artwork-work')).json();
+    expect(queue.find((r: { requestId: string }) => r.requestId === requestId)).toMatchObject({
+      documents: 2,
+    });
+    const [seen] = (await clients.design.get(url)).json();
+    expect(
+      seen.files.map((f: { fileName: string; version: number }) => [f.fileName, f.version]).sort(),
+    ).toEqual([
+      ['cbm.pdf', 0],
+      ['photo.png', 0],
+    ]);
+    for (const f of seen.files)
+      expect((await clients.design.get(`${url}/${requestId}/files/${f.id}`)).statusCode).toBe(200);
+    const fileUrl = `${url}/${requestId}/files/${seen.files[0].id}`;
+    for (const who of ['admin', 'marketing', 'other', 'regulation'] as const)
+      expect((await clients[who].get(fileUrl)).statusCode).toBe(404);
+
+    // Marketing's document and note, the order and its history stay closed to Design
+    const marketingDoc = (await detail('creator', id)).documents.find(
+      (d) => d.kind === 'ORDER_BRIEF',
+    )!;
+    expect((await clients.design.get(`/v1/documents/${marketingDoc.id}/file`)).statusCode).toBe(
+      404,
+    );
+    expect((await clients.design.get(`/v1/orders/${id}`)).statusCode).toBe(404);
+    expect((await clients.design.get(`/v1/orders/${id}/timeline`)).statusCode).toBe(404);
+    expect((await clients.design.get(url)).body).not.toContain('Marketing note');
+
+    // Design answers with several documents; the set is numbered from 1 as before
+    const files = [
+      { uploadId: (await upload('design')).uploadId, documentName: 'Front' },
+      { uploadId: (await upload('design')).uploadId, documentName: 'Back' },
+    ];
+    expect(
+      (
+        await clients.design.post(`${url}/${requestId}/actions`, {
+          action: 'SUBMIT',
+          revision: 1,
+          files,
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect((await clients.regulation.get(fileUrl)).statusCode).toBe(200);
+    const listed = (await detail('creator', id)).artworkFiles;
+    expect(listed.map((f) => [f.documentName, f.setNumber])).toEqual([
+      ['Back', 1],
+      ['Front', 1],
+    ]);
+  });
   it('blocks CBM submission for an explicit request without granting early order access', async () => {
     const id = await createOrder();
     const url = `/v1/orders/${id}/artwork`;

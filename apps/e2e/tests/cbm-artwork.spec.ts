@@ -30,6 +30,16 @@ for (const width of [1440, 375])
       await creator.goto(marketing.url());
       await creator.getByLabel('New product name').fill(product);
       await creator.getByLabel('Artwork brief').fill('Two print-ready panels for the new bottle');
+      // Optional reference documents for Design (D49)
+      const refs = creator.getByRole('group', { name: 'Documents for Design' });
+      for (const [i, file] of ['reference-1.pdf', 'reference-2.pdf'].entries()) {
+        if (i) await refs.getByRole('button', { name: 'Add another document' }).click();
+        await refs
+          .locator('input[type=file]')
+          .nth(i)
+          .setInputFiles({ name: file, mimeType: 'application/pdf', buffer: pdf(file) });
+        await expect(refs.getByText('Uploaded', { exact: true })).toHaveCount(i + 1);
+      }
       await creator.getByRole('button', { name: 'Request artwork' }).click();
       const card = (p: Page) => p.getByRole('article', { name: product, exact: true });
       await expect(card(creator)).toContainText('With Design');
@@ -62,6 +72,15 @@ for (const width of [1440, 375])
       };
       await open(design);
       const field = card(design);
+      await expect(
+        design
+          .locator('summary')
+          .filter({ hasText: product })
+          .getByText(/2 documents attached/),
+      ).toBeVisible();
+      const reference = design.waitForEvent('download');
+      await field.getByRole('button', { name: 'Download reference-2.pdf' }).click();
+      expect(await readFile((await (await reference).path())!)).toEqual(pdf('reference-2.pdf'));
       await field.getByLabel('Comment or reason').fill('Which ink color?');
       await press(field.getByRole('button', { name: 'Ask Creator for clarification' }));
       await expect(field).toHaveCount(0);
