@@ -26,7 +26,7 @@ import {
   type Team,
   type Template,
 } from '@docflow/shared';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import type { AuthUser } from '../auth/sessions.js';
@@ -1168,15 +1168,36 @@ export async function act(
           .where(
             and(
               eq(artworkRequests.orderId, ctx.order.id),
-              sql`${artworkRequests.state} <> 'ACCEPTED'`,
+              notInArray(artworkRequests.state, ['CREATOR', 'ACCEPTED']),
             ),
           )
           .limit(1);
         if (pending)
           throw conflict(
             'ARTWORK_PENDING',
-            'Accept every requested artwork set before sending the CBM.',
+            'Artwork you requested is not back yet. Send the CBM once every request is.',
           );
+        // Sending the CBM settles the artwork that came back: it can't return to Design now (D53)
+        const settled = await tx
+          .update(artworkRequests)
+          .set({ state: 'ACCEPTED', revision: sql`${artworkRequests.revision} + 1` })
+          .where(
+            and(eq(artworkRequests.orderId, ctx.order.id), eq(artworkRequests.state, 'CREATOR')),
+          )
+          .returning();
+        for (const r of settled)
+          await logEvent(tx, {
+            orderId: ctx.order.id,
+            type: 'CBM_ARTWORK',
+            actorId: user.id,
+            actingAs: 'CREATOR',
+            details: {
+              requestId: r.id,
+              action: 'ACCEPT',
+              productName: r.productName,
+              version: r.version,
+            },
+          });
       }
       const handover = step.kind === 'TASK' && step.form === 'BATCHES';
       if (handover || input.batches) {

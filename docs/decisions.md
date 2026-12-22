@@ -535,3 +535,12 @@ Kept as internal legacy IDs only (renaming needs an enum migration and would not
 - **Clock:** counts from when the current holder got it, and starts again each time it comes back to them. Time with Design and Regulation no longer counts towards the Creator's total in the chain; after acceptance the Creator's wait counts from then.
 - **Tracking only:** derived from the requests and their history (`artworkProgress`); no stored state, migration or access change. The CBM step is still the Creator's, so the 120-hour reminder (D41) still goes to the Creator, who can chase the request.
 - **Only the title is required** on a request; the message and the documents are optional.
+
+### D53 — Phase 1 artwork: Creator, Design, Creator, inside the chain (owner, 22 Dec 2026)
+
+**Status: DECIDED.** Replaces the Regulation part of D44, D49 and D51.
+- **No Regulation in Phase 1:** Design's files go straight back to the Creator. Regulation has no step, dashboard entry or access to them. The Phase 2 artwork loop with Regulation is unchanged.
+- **No separate acceptance:** once the artwork is back, the order reads as the CBM with the Creator again. They can ask Design for changes, or send the CBM, which settles the artwork that came back. The CBM can't be sent while a request is with Design or waits for an answer.
+- **In the chain:** requests, files and the request form sit inside the CBM step of the order's chain. The block above My Work is gone: a request is an ordinary row in Design's My Work (and in Optional cover for Approvers) that opens the order.
+- **What Design sees in Phase 1:** opening the order shows only their request's place in the chain, with the Creator's documents and their own upload. No buyer name, other step, document, note or history. The order itself stays a 404 for them until Phase 2.
+- **Orders in progress follow it too:** `ARTWORK_ROUTES` was changed in place instead of adding a template version, a deliberate exception to invariant 2. The only live orders with artwork had just started, and moving them to a new version would have failed on the running API during the deploy. Migration 0027 hands anything waiting for Regulation back to the Creator.

@@ -29,7 +29,7 @@ The special default-database allowance checks for a non-default port, loopback, 
 | Searchable order ref | First person and action |
 | --- | --- |
 | `TEST-V9-01-ART-CLARIFY` | Sara: answer Design’s question; a second product remains with Design. |
-| `TEST-V9-02-ART-REVIEW` | Lina: review the replacement carton and leaflet after a Regulation return. |
+| `TEST-V9-02-ART-REVIEW` | Sara: check the replacement carton and leaflet, or ask Design for changes. |
 | `TEST-V9-03-ART-CREATOR` | Sara: accept or return the revised set after an earlier Creator return. |
 | `TEST-V9-04-CBM-RETURN` | Sara: revise the CBM rejected by Marketing, no artwork requested. |
 | `TEST-V9-05-PI-ALL` | Arjun: cast the outstanding PI Approver 1 ALL vote after Priya. |
@@ -44,7 +44,7 @@ The special default-database allowance checks for a non-default port, loopback, 
 | `TEST-V9-14-SAILING` | Imran: record sailing; compare the invoice-to-sailing tracker before and after. |
 | `TEST-V9-15-SHIPPING-RETURN` | Imran: replace the returned named shipping PDF set while tracking remains open. |
 | `TEST-V9-16-SHIPPING-REVIEW` | Rohan: review the replacement named set; Logistics can log another checkpoint. |
-| `TEST-V9-17-PACK-ART-RETURN` | Lina: return the revised Phase 1 artwork again; use case 02 to test approval from the same starting state. |
+| `TEST-V9-17-PACK-ART-RETURN` | Sara: ask Design for changes to the revised Phase 1 artwork; use case 02 to test sending the CBM instead. |
 | `TEST-V9-18-QA-DESIGN` | Ananya: correct the second whole-order QA revision, now routed to Design. |
 | `TEST-V9-19-CONTAINER-RETURN` | Imran: revise the container sizing sent back by Marketing. |
 | `TEST-V9-20-DELIVERY` | Tara: record a shipment checkpoint or close delivery after the approved set was sent. |

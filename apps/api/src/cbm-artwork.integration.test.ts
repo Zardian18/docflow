@@ -176,7 +176,7 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
       files,
     });
     expect(sent.statusCode, sent.body).toBe(204);
-    const saved = (await clients.regulation.get(url)).json()[0].files as {
+    const saved = (await clients.creator.get(url)).json()[0].files as {
       id: string;
       fileName: string;
       fileMime: string;
@@ -184,7 +184,7 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
     for (const [fileName, , , mime] of wanted) {
       const f = saved.find((x) => x.fileName === fileName)!;
       expect(f.fileMime).toBe(mime);
-      const link = await clients.regulation.get(`${url}/${r.json().id}/files/${f.id}?mode=view`);
+      const link = await clients.creator.get(`${url}/${r.json().id}/files/${f.id}?mode=view`);
       expect(new URL(link.json().url).searchParams.get('disposition')).toBe(
         mime === OTHER ? 'attachment' : 'inline',
       );
@@ -224,7 +224,7 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
       ).statusCode,
     ).toBe(204);
   });
-  it('keeps regulation out until a submitted set and separates optional operational cover from oversight', async () => {
+  it('keeps regulation out and separates optional operational cover from oversight', async () => {
     const id = await createOrder(),
       url = `/v1/orders/${id}/artwork`;
     const r = (
@@ -280,10 +280,28 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
       productName: 'Dashboard bottle',
       brief: 'Task only',
     });
-    const queue = '/v1/artwork-work';
+    const queue = '/v1/work';
     const view = await clients.design.get(queue);
     expect(view.statusCode, view.body).toBe(200);
-    expect(view.body).toContain(next);
+    expect(view.json().items.find((w: { orderId: string }) => w.orderId === next)).toMatchObject({
+      title: 'Artwork requested',
+      productName: 'Dashboard bottle',
+      as: { team: 'DESIGN' },
+      // The order is still closed to them, its buyer included
+      buyerName: '',
+      documents: [],
+    });
+    expect(view.body).not.toContain('Cover buyer');
+    expect(view.json().tabs.find((t: { tab: string }) => t.tab === 'DESIGN').count).toBeGreaterThan(
+      0,
+    );
+    const cover = (await clients.approver.get('/v1/work?tab=COVER')).json().items;
+    expect(
+      cover.find(
+        (w: { orderId: string; title: string }) =>
+          w.orderId === next && w.title === 'Artwork requested',
+      ),
+    ).toMatchObject({ cover: true, buyerName: 'Cover buyer' });
     for (const role of ['admin', 'marketing', 'other', 'regulation'] as const)
       expect((await clients[role].get(queue)).body).not.toContain(next);
     expect((await clients.design.get(`/v1/orders/${next}`)).statusCode).toBe(404);
@@ -319,14 +337,15 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
     await step('design', a, 1, 'ASK', { comment: 'Which color?' });
     await step('creator', a, 2, 'ANSWER', { comment: 'Blue' });
     await step('design', a, 3, 'SUBMIT', { files: [await file('Front'), await file('Back')] });
-    await step('regulation', a, 4, 'RETURN', { comment: 'Missing warning' });
+    // Straight back to the Creator: Regulation has no part in Phase 1, before or after (D53)
+    await step('regulation', a, 4, 'RETURN', { comment: 'Missing warning' }, 404);
+    expect((await clients.regulation.get(url)).statusCode).toBe(404);
+    expect((await clients.regulation.get('/v1/work')).body).not.toContain(id);
+    await step('creator', a, 4, 'RETURN', { comment: 'Missing warning' });
     await step('design', a, 5, 'SUBMIT', { files: [await file('Corrected label')] });
-    await step('regulation', a, 4, 'APPROVE', {}, 409);
-    await step('regulation', a, 6, 'APPROVE');
-    await step('creator', a, 7, 'RETURN', { comment: 'Larger type' });
-    await step('design', a, 8, 'SUBMIT', { files: [await file('Large label')] });
-    await step('regulation', a, 9, 'APPROVE');
-    await step('creator', a, 10, 'ACCEPT');
+    await step('creator', a, 4, 'RETURN', { comment: 'Old page' }, 409);
+    await step('creator', a, 6, 'RETURN', { comment: 'Larger type' });
+    await step('design', a, 7, 'SUBMIT', { files: [await file('Large label')] });
     const task = await cbmFor('creator', id);
     const submit = async () =>
       clients.creator.post(`/v1/tasks/${task.id}/actions`, {
@@ -335,8 +354,6 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
       });
     expect((await submit()).statusCode).toBe(409);
     await step('design', b, 1, 'SUBMIT', { files: [await file('Carton')] });
-    await step('regulation', b, 2, 'APPROVE');
-    await step('creator', b, 3, 'ACCEPT');
     const rows = (await clients.creator.get(url)).json();
     expect(
       rows
@@ -365,6 +382,9 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
       expect((await clients[who].get(fileUrl)).statusCode).toBe(404);
     expect((await clients.creator.get(`${url}/${b}/files/${fileId}`)).statusCode).toBe(404);
     expect((await submit()).statusCode).toBe(204);
+    const settled = (await clients.creator.get(url)).json();
+    expect(settled.map((r: { state: string }) => r.state)).toEqual(['ACCEPTED', 'ACCEPTED']);
+    expect(settled.flatMap((r: { actions: string[] }) => r.actions)).toEqual([]);
   });
   it('gives Design the Creator’s documents with the request, and nothing else of the order (D49)', async () => {
     const brief = await clients.marketing.post('/v1/orders', {
@@ -401,10 +421,6 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
     expect(created.statusCode, created.body).toBe(201);
     const requestId = created.json().id as string;
 
-    const queue = (await clients.design.get('/v1/artwork-work')).json();
-    expect(queue.find((r: { requestId: string }) => r.requestId === requestId)).toMatchObject({
-      documents: 2,
-    });
     const [seen] = (await clients.design.get(url)).json();
     expect(
       seen.files.map((f: { fileName: string; version: number }) => [f.fileName, f.version]).sort(),
@@ -429,7 +445,7 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
     expect((await clients.design.get(`/v1/orders/${id}/timeline`)).statusCode).toBe(404);
     expect((await clients.design.get(url)).body).not.toContain('Marketing note');
     // Nor through any list, search or dashboard
-    for (const path of ['/v1/work', '/v1/work?tab=COVER', '/v1/orders', '/v1/artwork-work'])
+    for (const path of ['/v1/work', '/v1/work?tab=COVER', '/v1/orders'])
       for (const secret of [marketingDoc.id, 'Marketing note'])
         expect((await clients.design.get(path)).body).not.toContain(secret);
     expect((await clients.design.get('/v1/orders')).json().total).toBe(0);
@@ -448,7 +464,7 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
         })
       ).statusCode,
     ).toBe(204);
-    expect((await clients.regulation.get(fileUrl)).statusCode).toBe(200);
+    expect((await clients.regulation.get(fileUrl)).statusCode).toBe(404);
     const listed = (await detail('creator', id)).artworkFiles;
     expect(listed.map((f) => [f.documentName, f.setNumber])).toEqual([
       ['Back', 1],
@@ -502,10 +518,6 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
     expect((await seen('DESIGN')) > first).toBe(true);
     const file = { uploadId: (await upload('design')).uploadId, documentName: 'Label' };
     await step('design', 'SUBMIT', { files: [file] });
-    await seen('REGULATION');
-    await step('regulation', 'APPROVE');
-    await seen('CREATOR');
-    await step('creator', 'ACCEPT');
     const back = await cbmFor('marketing', id);
     expect(back.artwork).toEqual([]);
     expect(back.holder?.slot).toBe('CREATOR');

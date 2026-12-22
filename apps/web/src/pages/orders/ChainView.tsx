@@ -14,6 +14,7 @@ import {
   type Template,
 } from '@docflow/shared';
 import { Check, Circle, CircleDot, Clock3, CornerDownLeft, X } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { ArtworkWaits } from '@/components/ArtworkWaits';
 import { PrivateBadge } from '@/components/PrivateBadge';
 import { ComponentPoList } from './ComponentPoList';
@@ -254,7 +255,16 @@ const who = (step: StepDef) => {
  * The whole chain, live (brief, cross-cutting 5): every step of the order's workflow in
  * order, per phase, with who has it, since when, every loop round and every vote.
  */
-export function ChainView({ order, template }: { order: OrderDetail; template: Template }) {
+export function ChainView({
+  order,
+  template,
+  artwork,
+}: {
+  order: OrderDetail;
+  template: Template;
+  /** Phase 1 artwork, shown inside the CBM step for those who may see it (D53) */
+  artwork?: ReactNode;
+}) {
   const taskIds = new Set(order.tasks.map((t) => t.id));
   return (
     <div className="flex flex-col gap-6">
@@ -317,6 +327,7 @@ export function ChainView({ order, template }: { order: OrderDetail; template: T
                       ) : (
                         tasks.map((t) => <TaskLine key={t.id} order={order} step={step} task={t} />)
                       )}
+                      {step.key === template.artworkPreparation?.parent && artwork}
                     </li>
                   );
                 })}
