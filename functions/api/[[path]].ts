@@ -45,10 +45,23 @@ export const onRequest = async ({ request, env }: Context): Promise<Response> =>
   }
 
   const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
-  return fetch(target, {
+  const response = await fetch(target, {
     method: request.method,
     headers,
     body: hasBody ? request.body : undefined,
     redirect: 'manual',
   });
+  // Our API's own limits answer in JSON; anything else is a host in front of it refusing the
+  // proxy (D47). Log enough to tell which one (Pages > Functions > real-time logs).
+  if (response.status === 429 && !response.headers.get('content-type')?.includes('json')) {
+    console.error('upstream 429', {
+      path: url.pathname,
+      server: response.headers.get('server'),
+      cfRay: response.headers.get('cf-ray'),
+      rndrId: response.headers.get('rndr-id'),
+      retryAfter: response.headers.get('retry-after'),
+      colo: (request as Request & { cf?: { colo?: string } }).cf?.colo,
+    });
+  }
+  return response;
 };

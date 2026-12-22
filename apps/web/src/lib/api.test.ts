@@ -42,6 +42,19 @@ describe('api client', () => {
     expect(errorMessage(err)).toBe('A buyer with this name already exists');
   });
 
+  it('explains a 429 from a host in front of the API, but keeps the API’s own message', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('error code: 1015', { status: 429 })),
+    );
+    const busy = await api.auth.me().catch((e: unknown) => e);
+    expect(busy).toMatchObject({ status: 429, code: 'BUSY' });
+    expect(errorMessage(busy)).toMatch(/busy/);
+    stubFetch(429, { error: 'RATE_LIMITED', message: 'Too many attempts.' });
+    const limited = await api.auth.me().catch((e: unknown) => e);
+    expect(limited).toMatchObject({ status: 429, code: 'RATE_LIMITED' });
+  });
+
   it('calls the sign-out handler on 401, except for quiet requests', async () => {
     const handler = vi.fn();
     setUnauthorizedHandler(handler);

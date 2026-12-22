@@ -103,7 +103,14 @@ async function request(path: string, options: RequestOptions = {}): Promise<unkn
   const parsed = ApiErrorBody.safeParse(data);
   const error = parsed.success
     ? new ApiError(res.status, parsed.data.error, parsed.data.message, parsed.data.details)
-    : new ApiError(res.status, 'HTTP_ERROR', `The server returned an error (${res.status}).`);
+    : res.status === 429
+      ? // Not our API's own limit (that one answers in JSON): a host in front of it (D47)
+        new ApiError(
+          429,
+          'BUSY',
+          'The server is busy right now. Please wait a minute and try again.',
+        )
+      : new ApiError(res.status, 'HTTP_ERROR', `The server returned an error (${res.status}).`);
   if (res.status === 401 && !quiet401) onUnauthorized?.();
   if (res.status === 403 && error.code === 'FORBIDDEN') onForbidden?.();
   throw error;
