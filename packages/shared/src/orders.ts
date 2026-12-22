@@ -57,6 +57,8 @@ export const OrderCreate = z.object({
     .default(null),
   /** Marketing's changes to the buyer's default chain, for this order only (D27) */
   slots: z.array(SlotInput).max(20).default([]),
+  /** A document for the Creator to prepare the CBM from, uploaded with /uploads/presign (D48) */
+  uploadId: z.uuid().optional(),
 });
 export type OrderCreate = z.input<typeof OrderCreate>;
 
@@ -401,7 +403,8 @@ export const RenameOrderRequest = z.object({ ref: OrderRef });
 
 /** Marketing changes one approval slot of this order, before its stage starts (D27) */
 export const OrderSlotUpdate = z.object({
-  employeeIds: z.array(z.uuid()).min(1, 'Choose someone').max(20),
+  /** Empty only for a slot the template makes optional (D48); the server checks */
+  employeeIds: z.array(z.uuid()).max(20),
   gate: Gate,
   reason: z
     .string()

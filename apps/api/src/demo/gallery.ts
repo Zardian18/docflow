@@ -271,7 +271,7 @@ export async function seedGallery(
   return db.transaction(async (tx) => {
     if (!apply) await tx.execute(sql`set transaction read only`);
     if (
-      CURRENT_TEMPLATE.version !== 9 ||
+      CURRENT_TEMPLATE.version !== 10 ||
       (await tx.execute<{ name: string }>(sql`select current_database() as name`)).rows[0]?.name !==
         dbName
     )

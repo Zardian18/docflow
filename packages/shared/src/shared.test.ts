@@ -8,6 +8,8 @@ import {
   mimeForFileName,
   PresignRequest,
   slotProblems,
+  SLOTS,
+  stageSkipped,
   TEMPLATES,
   templateProblems,
   type Template,
@@ -69,7 +71,7 @@ describe('workflow templates', () => {
       { kind: 'PI_NO_RATES', required: true },
     ]);
     expect(step('advance_requested').after).toEqual(['pi_no_rates']);
-    expect(CURRENT_TEMPLATE.version).toBe(9);
+    expect(CURRENT_TEMPLATE.version).toBe(10);
     for (const key of ['pi_approval', 'payment_check']) {
       const stageTitles = (t: typeof CURRENT_TEMPLATE) => {
         const step = t.steps.find((s) => s.key === key);
@@ -148,6 +150,39 @@ describe('named slots (D26)', () => {
       'Choose one person',
     );
     expect(slotProblems(full({ BOL_HEAD: [] }), { requireAll: false }).BOL_HEAD).toBeUndefined();
+  });
+});
+
+describe('optional second approver (D48)', () => {
+  const v9 = TEMPLATES.find((t) => t.version === 9)!;
+  const slots = (empty: string[]) =>
+    SLOTS.map((slot) => ({ slot, employeeIds: empty.includes(slot) ? [] : ['a'] }));
+
+  it('lets Approver 2 be empty but never Approver 1', () => {
+    const { optionalSlots, retiredSlots } = CURRENT_TEMPLATE;
+    const problems = (empty: string[]) =>
+      slotProblems(slots(empty), { requireAll: true, optionalSlots, retiredSlots });
+    expect(problems(['PI_HEAD', 'PAY_HEAD'])).toEqual({});
+    expect(problems(['PI_APPROVER', 'PAY_APPROVER'])).toEqual({
+      PI_APPROVER: 'Choose someone',
+      PAY_APPROVER: 'Choose someone',
+    });
+  });
+
+  it('skips only an empty optional stage, and never on earlier versions', () => {
+    const skipped = (t: Template, filled: boolean) =>
+      t.steps.flatMap((s) =>
+        s.kind === 'APPROVAL_CHAIN'
+          ? s.stages.filter((x) => stageSkipped(t, x, () => filled)).map((x) => `${s.key}.${x.key}`)
+          : [],
+      );
+    expect(skipped(CURRENT_TEMPLATE, false)).toEqual(['pi_approval.head', 'payment_check.head']);
+    expect(skipped(CURRENT_TEMPLATE, true)).toEqual([]);
+    expect(skipped(v9, false)).toEqual([]);
+  });
+
+  it('keeps Marketing’s document away from every team', () => {
+    expect(CURRENT_TEMPLATE.docAccess.ORDER_BRIEF).toEqual([]);
   });
 });
 

@@ -122,7 +122,8 @@ function Details({ order }: { order: OrderDetail }) {
               <dt className="text-muted-foreground">{slotLabel(template, s.slot)}</dt>
               <dd className="flex min-w-0 flex-wrap items-start justify-between gap-x-2">
                 <span className="min-w-0">
-                  {s.people.map((p) => p.name).join(', ') || '—'}
+                  {s.people.map((p) => p.name).join(', ') ||
+                    (template.optionalSlots?.includes(s.slot) ? 'None (skipped)' : '—')}
                   {s.gate && s.people.length > 1 && (
                     <span className="text-muted-foreground">
                       {' '}
@@ -232,7 +233,7 @@ function Details({ order }: { order: OrderDetail }) {
           <dd>
             {formatDateTime(order.createdAt)} by {order.createdByName}
           </dd>
-          <dt className="text-muted-foreground">Buyer’s requirements</dt>
+          <dt className="text-muted-foreground">Note from Marketing</dt>
           <dd className="whitespace-pre-wrap">{order.notes ?? '—'}</dd>
           <dt className="text-muted-foreground">Workflow</dt>
           <dd>Version {order.templateVersion}</dd>

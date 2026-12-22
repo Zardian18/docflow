@@ -25,6 +25,7 @@ export const DOC_KINDS = [
   'BOL',
   'PO',
   'SHIPPING_DRAFT',
+  'ORDER_BRIEF',
 ] as const;
 export const DocKind = z.enum(DOC_KINDS);
 export type DocKind = z.infer<typeof DocKind>;
@@ -42,6 +43,7 @@ export const DOC_KIND_LABEL: Record<DocKind, string> = {
   SHIPPING_DRAFT: 'Draft shipping document',
   BOL: 'Bill of Lading',
   PO: 'Purchase order (PO)',
+  ORDER_BRIEF: 'Document from Marketing',
 };
 
 /** The separate back-and-forth channels, each queryable on its own (brief, cross-cutting 2). */
@@ -117,6 +119,8 @@ export interface ReviewLoopStep extends StepBase {
   /** Most loops start with a submission; Production QA starts with the reviewer inspecting. */
   startsWith: 'SUBMITTER' | 'REVIEWER';
   doc?: DocKind;
+  /** Attached when the order was created, and shown on this step to work from (D48) */
+  orderDoc?: DocKind;
   submitLabel: string;
   confirmLabel: string;
 }
@@ -198,6 +202,8 @@ export interface Template {
   };
   /** Named slots retired for orders pinned to this version. */
   retiredSlots?: Slot[];
+  /** Slots an order can leave empty: an approval stage held by one is then skipped (D48). */
+  optionalSlots?: Slot[];
   slotLabels?: Partial<Record<Slot, string>>;
   key: string;
   version: number;
@@ -579,6 +585,7 @@ export const EXPORT_ORDER_V1: Template = {
     BOL: ['LOGISTICS', 'ACCOUNTS'],
     PO: ['MATERIALS'],
     COA: [],
+    ORDER_BRIEF: [],
   },
   docsByAccessOnly: ['PAYMENT_PROOF', 'PO'],
   // D31: Admin sees everything again, POs included
@@ -793,6 +800,41 @@ export const EXPORT_ORDER_V9: Template = {
   },
 };
 
+/**
+ * v10 (D48): the second approver of each chain is optional, and Marketing's document from
+ * creating the order is shown on the CBM step.
+ */
+export const EXPORT_ORDER_V10: Template = {
+  ...EXPORT_ORDER_V9,
+  version: 10,
+  optionalSlots: ['PI_HEAD', 'PAY_HEAD'],
+  steps: EXPORT_ORDER_V9.steps.map((step): StepDef => {
+    if (step.key === 'cbm' && step.kind === 'REVIEW_LOOP')
+      return { ...step, orderDoc: 'ORDER_BRIEF' };
+    if (step.key === 'pi_approval')
+      return {
+        ...step,
+        help: 'Marketing, then Approver 1, then Approver 2 if the order has one. A rejection returns the PI to the Creator.',
+      };
+    if (step.key === 'payment_check')
+      return {
+        ...step,
+        help: 'Accounts confirms the money arrived, then Marketing, Approver 1 and (if the order has one) Approver 2 sign off.',
+      };
+    return step;
+  }),
+};
+
+/** An approval stage nobody holds on this order, which its template allows (D48) */
+export const stageSkipped = (
+  template: Template,
+  stage: ApprovalStage,
+  isFilled: (slot: Slot) => boolean,
+) =>
+  'slot' in stage.actor &&
+  !!template.optionalSlots?.includes(stage.actor.slot) &&
+  !isFilled(stage.actor.slot);
+
 export const slotLabel = (template: Template, slot: Slot) =>
   template.slotLabels?.[slot] ?? SLOT_INFO[slot].label;
 
@@ -806,8 +848,9 @@ export const TEMPLATES: Template[] = [
   EXPORT_ORDER_V7,
   EXPORT_ORDER_V8,
   EXPORT_ORDER_V9,
+  EXPORT_ORDER_V10,
 ];
-export const CURRENT_TEMPLATE = EXPORT_ORDER_V9;
+export const CURRENT_TEMPLATE = EXPORT_ORDER_V10;
 
 export function findTemplate(key: string, version: number): Template {
   const t = TEMPLATES.find((x) => x.key === key && x.version === version);
@@ -838,6 +881,9 @@ export function templateProblems(t: Template): string[] {
     }
     if (s.kind === 'APPROVAL_CHAIN') {
       if (s.stages.length === 0) problems.push(`${s.key}: no stages`);
+      const first = s.stages[0]?.actor;
+      if (first && 'slot' in first && t.optionalSlots?.includes(first.slot))
+        problems.push(`${s.key}: the first stage can't be optional`);
       if (s.onReject !== 'RESTART') {
         const target = s.onReject.reopen;
         if (!index.has(target) || index.get(target)! >= index.get(s.key)!) {

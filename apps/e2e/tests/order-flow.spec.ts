@@ -42,6 +42,10 @@ test('Phase 1 in the browser: order, CBM loop, PI with rates, approvals, PI with
   await rohan.page.getByPlaceholder('Search buyers').fill('Andes');
   await rohan.page.getByRole('option', { name: /Andes Pharma/ }).click();
   await expect(rohan.page.getByRole('combobox', { name: 'Creator: Sara Khan' })).toBeVisible();
+  // An optional document and note for the Creator (D48)
+  const brief = rohan.page.getByRole('region', { name: 'For the Creator (optional)' });
+  await upload(rohan.page, brief, 'Buyer_request.pdf');
+  await brief.getByLabel('Note').fill('Two pallets, urgent');
   await expectAccessible(rohan.page, 'new order');
   await rohan.page.getByRole('button', { name: 'Create order' }).click();
   await rohan.page.waitForURL(/\/orders\/[0-9a-f-]{36}/);
@@ -52,6 +56,9 @@ test('Phase 1 in the browser: order, CBM loop, PI with rates, approvals, PI with
   // The Creator sends the CBM; Marketing returns it once, then confirms
   const sara = await as(browser, 'sara', orderUrl);
   let c = card(sara.page, /^CBM/);
+  await expect(c.getByText('Two pallets, urgent')).toBeVisible();
+  await expect(c.getByText('Buyer_request.pdf')).toBeVisible();
+  await expect(c.getByRole('button', { name: 'View Document from Marketing' })).toBeVisible();
   await upload(sara.page, c, 'CBM_v1.pdf');
   await expectAccessible(sara.page, 'CBM action');
   await c.getByRole('button', { name: 'Send CBM to Marketing' }).click();

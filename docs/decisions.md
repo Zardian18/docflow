@@ -504,3 +504,10 @@ Kept as internal legacy IDs only (renaming needs an enum migration and would not
 - The web app retries a query that gets 429 or 502–504 up to 4 times (2, 4, 8, 15 s) instead of showing the error page, and a non-JSON 429 reads "The server is busy right now".
 - The `/api` function logs any non-JSON 429 with Render's and Cloudflare's request ids, so the next one can be traced in Pages > Functions > real-time logs.
 - **Lasting fix (needs the owner's DNS):** give the API and the app addresses under one registered domain (for example `app.` and `api.` under the company domain, Render and Pages both allow custom domains on the free plans). Each browser then calls Render directly from its own address, the cookie is still first-party, and the `/api` proxy and `PROXY_SHARED_SECRET` can be retired.
+
+### D48 — A document and note when Marketing starts an order; Approver 2 is optional (owner, 22 Dec 2026)
+
+**Status: DECIDED.** New orders use workflow template **v10**. Orders already started keep their version.
+- **For the Creator:** on New Order, Marketing can attach one document (any accepted type, 20 MB) and write a note. Both are optional. The Creator gets them on the CBM step and on My Work. The document has its own kind, `ORDER_BRIEF` ("Document from Marketing"): named people on the order, Approvers and Admin can open it; no team can, since it may carry the buyer's prices or details. The note is the order's existing notes field, renamed on screen.
+- **Approver 2 is optional** in both chains (PI approval and payment check); Approver 1 stays required. An order with nobody in Approver 2 moves on after Approver 1. Marketing can add or remove Approver 2 until that stage starts. In the template this is `optionalSlots`; an empty optional stage is skipped by the engine (`stageSkipped`).
+- **Live data cleared at the owner's request:** the one existing buyer, its chain and its only order were deleted from production on this date. Employees and their accounts were kept.

@@ -2,11 +2,13 @@ import {
   CHANNEL_LABEL,
   SHIPMENT_STATUS_LABEL,
   SLOT_INFO,
+  stageSkipped,
   TAG_LABEL,
   TEAM_LABEL,
   type ApprovalVote,
   type ChannelRound,
   type OrderDetail,
+  type Slot,
   type StepDef,
   type TaskView,
   type Template,
@@ -96,6 +98,13 @@ function Rounds({ rounds }: { rounds: ChannelRound[] }) {
       ))}
     </ol>
   );
+}
+
+/** The step without the optional approvers this order doesn't have (D48) */
+function withoutSkipped(step: StepDef, order: OrderDetail, template: Template): StepDef {
+  if (step.kind !== 'APPROVAL_CHAIN') return step;
+  const isFilled = (slot: Slot) => order.slots.some((s) => s.slot === slot && s.people.length > 0);
+  return { ...step, stages: step.stages.filter((s) => !stageSkipped(template, s, isFilled)) };
 }
 
 function Votes({ step, task, votes }: { step: StepDef; task: TaskView; votes: ApprovalVote[] }) {
@@ -280,6 +289,7 @@ export function ChainView({ order, template }: { order: OrderDetail; template: T
             <ol className="flex flex-col gap-5">
               {template.steps
                 .filter((s) => s.phase === phase)
+                .map((s) => withoutSkipped(s, order, template))
                 .map((step) => {
                   const tasks = order.tasks.filter((t) => t.stepKey === step.key);
                   return (

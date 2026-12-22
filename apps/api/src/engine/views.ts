@@ -201,7 +201,15 @@ export function reviewDocsFor(
       (a, b) => (!a || b.uploadedAt >= a.uploadedAt ? b : a),
       undefined,
     );
-  return reviewKinds(step).flatMap((kind) => {
+  const orderDoc = step.kind === 'REVIEW_LOOP' ? step.orderDoc : undefined;
+  // What Marketing attached when creating the order, to work from (D48)
+  const fromOrder =
+    orderDoc && canSeeDoc(user, ctx, orderDoc)
+      ? docs
+          .filter((d) => d.kind === orderDoc)
+          .map(({ id, kind, fileName, fileMime }) => ({ id, kind, fileName, fileMime }))
+      : [];
+  const own = reviewKinds(step).flatMap((kind): ReviewDoc[] => {
     if (!canSeeDoc(user, ctx, kind)) return [];
     const ofKind = docs.filter((d) => d.kind === kind);
     const source = ctx.template.steps.find(
@@ -231,6 +239,7 @@ export function reviewDocsFor(
       ? [{ id: doc.id, kind: doc.kind, fileName: doc.fileName, fileMime: doc.fileMime }]
       : [];
   });
+  return [...fromOrder, ...own];
 }
 
 /** Task views with who holds each, how long, and what this person can do */

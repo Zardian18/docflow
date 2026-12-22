@@ -1,8 +1,10 @@
+import { CURRENT_TEMPLATE } from '@docflow/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { AsyncCombobox } from '@/components/AsyncCombobox';
+import { FileDropzone, type UploadState } from '@/components/FileDropzone';
 import { FormError } from '@/components/forms';
 import { PageBody, PageHeader } from '@/components/PageHeader';
 import { SlotEditor } from '@/components/SlotEditor';
@@ -22,6 +24,7 @@ export function NewOrderPage() {
   const queryClient = useQueryClient();
   const [buyer, setBuyer] = useState<{ id: string; label: string } | null>(null);
   const [notes, setNotes] = useState('');
+  const [file, setFile] = useState<UploadState>({ kind: 'empty' });
   const [slots, setSlots] = useState<SlotValue[]>(emptySlots());
   const [attempted, setAttempted] = useState(false);
 
@@ -42,9 +45,15 @@ export function NewOrderPage() {
       api.orders.create({
         buyerId: buyer!.id,
         notes,
-        // Every filled slot is sent, with its ALL/ANY; empty ones fall back to the buyer's
+        ...(file.kind === 'done' ? { uploadId: file.uploadId } : {}),
+        // Every filled slot is sent, with its ALL/ANY; empty ones fall back to the buyer's,
+        // except an optional approver that was removed here, which stays empty (D48)
         slots: slots
-          .filter((s) => s.people.length > 0)
+          .filter(
+            (s) =>
+              s.people.length > 0 ||
+              (loadedFor === buyer!.id && CURRENT_TEMPLATE.optionalSlots?.includes(s.slot)),
+          )
           .map((s) => ({ slot: s.slot, employeeIds: s.people.map((p) => p.id), gate: s.gate })),
       }),
     onSuccess: ({ id }) => {
@@ -58,6 +67,8 @@ export function NewOrderPage() {
     create.error instanceof ApiError && create.error.code === 'INVALID_SLOTS'
       ? ((create.error.details as { slots?: Record<string, string> })?.slots ?? {})
       : {};
+  // A chosen file is never dropped silently: it uploads, or is removed, before the order starts
+  const fileReady = file.kind === 'empty' || file.kind === 'done';
   const problems = { ...slotValueProblems(slots, false), ...serverProblems };
 
   return (
@@ -73,7 +84,7 @@ export function NewOrderPage() {
           onSubmit={(e) => {
             e.preventDefault();
             setAttempted(true);
-            if (buyer) create.mutate();
+            if (buyer && fileReady) create.mutate();
           }}
         >
           <FormError message={create.error ? errorMessage(create.error) : undefined} />
@@ -113,12 +124,52 @@ export function NewOrderPage() {
                 .
               </p>
             </div>
+          </section>
+
+          <section
+            className="bg-card flex flex-col gap-4 rounded-xl border p-4 sm:p-5"
+            aria-labelledby="order-brief"
+          >
+            <div>
+              <h2 id="order-brief" className="text-sm font-semibold">
+                For the Creator (optional)
+              </h2>
+              <p className="text-muted-foreground mt-1 text-[13px]">
+                The Creator gets the document and the note with the CBM step.
+              </p>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <FileDropzone
+                compact
+                label="Attach a document, or drop it here"
+                state={file}
+                onChange={setFile}
+              />
+              {attempted && !fileReady && (
+                <p className="text-destructive text-xs">
+                  {file.kind === 'uploading'
+                    ? 'Wait for the upload to finish.'
+                    : 'The document didn’t upload. Try again or choose another file.'}
+                </p>
+              )}
+              {file.kind === 'error' && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="self-start"
+                  onClick={() => setFile({ kind: 'empty' })}
+                >
+                  Continue without a document
+                </Button>
+              )}
+            </div>
             <div className="flex flex-col gap-1.5">
               <Label
                 htmlFor="order-notes"
                 className="text-muted-foreground text-[13px] font-normal"
               >
-                The buyer’s requirements (optional)
+                Note
               </Label>
               <Textarea
                 id="order-notes"
@@ -140,8 +191,9 @@ export function NewOrderPage() {
               </h2>
               <p className="text-muted-foreground mt-1 text-[13px]">
                 Filled in from the buyer’s default chain. Add or remove approvers and choose whether
-                all of them must approve or any one is enough; this changes this order only. If
-                nobody is named as Marketing, you are.
+                all of them must approve or any one is enough; this changes this order only.
+                Approver 1 is required; without an Approver 2, the order moves on after Approver 1.
+                If nobody is named as Marketing, you are.
               </p>
             </div>
             <SlotEditor value={slots} onChange={setSlots} showGates problems={problems} />

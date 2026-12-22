@@ -244,7 +244,7 @@ export const orderRoutes: FastifyPluginAsyncZod<RouteDeps & { storage: StorageSe
       schema: { body: OrderCreate, response: { 201: z.object({ id: z.uuid() }) } },
     },
     async (request, reply) => {
-      const id = await createOrder(db, currentUser(request), request.body);
+      const id = await createOrder(db, storage, currentUser(request), request.body);
       request.log.info({ orderId: id, actorId: currentUser(request).id }, 'order created');
       return reply.code(201).send({ id });
     },

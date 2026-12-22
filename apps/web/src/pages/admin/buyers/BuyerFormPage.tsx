@@ -54,7 +54,8 @@ function RulesNote({ canEditChain }: { canEditChain: boolean }) {
         <li>Team steps (Regulation, Materials and so on) go to everyone in that team.</li>
         <li>
           Empty roles can be filled later, or by Marketing on the order; an order can’t start until
-          every role has someone.
+          every role has someone, except Approver 2, which is optional. With no Approver 2, the
+          order moves on after Approver 1.
         </li>
         {!canEditChain && <li>Only Admin changes the default chain and deletes buyers.</li>}
       </ul>

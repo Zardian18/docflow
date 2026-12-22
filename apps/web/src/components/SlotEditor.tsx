@@ -92,7 +92,10 @@ export function SlotEditor({
                   key={slot}
                   className="grid gap-2 sm:grid-cols-[11rem_minmax(0,1fr)] sm:items-start"
                 >
-                  <span className="text-muted-foreground pt-2 text-[13px]">{info.label}</span>
+                  <span className="text-muted-foreground pt-2 text-[13px]">
+                    {info.label}
+                    {template.optionalSlots?.includes(slot) && ' (optional)'}
+                  </span>
                   <div className="flex min-w-0 flex-col gap-2">
                     {info.multiple && v.people.length > 0 && (
                       <ul
