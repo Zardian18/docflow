@@ -166,7 +166,7 @@ export const BuyerUpsert = z.object({
   address: OptionalText(500),
   contact: OptionalText(200),
   isActive: z.boolean().default(true),
-  /** Only Admin sets the default chain; left out, it stays as it is */
+  /** The default chain, set by Admin or Marketing (D52); left out, it stays as it is */
   slots: z.array(SlotInput).max(20).optional(),
 });
 export type BuyerUpsert = z.input<typeof BuyerUpsert>;

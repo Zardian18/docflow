@@ -1,4 +1,4 @@
-import { CURRENT_TEMPLATE, slotLabel, type Buyer } from '@docflow/shared';
+import type { Buyer, PersonOption } from '@docflow/shared';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft } from 'lucide-react';
@@ -37,7 +37,7 @@ const DetailsSchema = z.object({
 });
 type Details = z.infer<typeof DetailsSchema>;
 
-function RulesNote({ canEditChain }: { canEditChain: boolean }) {
+function RulesNote({ isAdmin }: { isAdmin: boolean }) {
   return (
     <aside className="bg-card rounded-xl border p-5 text-[13px] leading-relaxed">
       <h2 className="mb-3 text-sm font-semibold">How the default chain works</h2>
@@ -57,44 +57,30 @@ function RulesNote({ canEditChain }: { canEditChain: boolean }) {
           every role has someone, except Approver 2, which is optional. With no Approver 2, the
           order moves on after Approver 1.
         </li>
-        {!canEditChain && <li>Only Admin changes the default chain and deletes buyers.</li>}
+        {!isAdmin && (
+          <li>
+            You see and start orders for the buyers whose chain you’re in. If you name a colleague
+            as Marketing, the buyer moves to them and leaves your list. Only Admin deletes buyers.
+          </li>
+        )}
       </ul>
     </aside>
-  );
-}
-
-/** The chain as read-only text, for Marketing (only Admin edits it) */
-function ChainSummary({ slots }: { slots: SlotValue[] }) {
-  return (
-    <dl className="grid grid-cols-[minmax(0,11rem)_minmax(0,1fr)] gap-x-3 gap-y-2 text-[13px]">
-      {slots.map((s) => (
-        <div key={s.slot} className="contents">
-          <dt className="text-muted-foreground">{slotLabel(CURRENT_TEMPLATE, s.slot)}</dt>
-          <dd className="min-w-0">
-            {s.people.length ? s.people.map((p) => p.name).join(', ') : '—'}
-            {s.gate && s.people.length > 1 && (
-              <span className="text-muted-foreground">
-                {' '}
-                · {s.gate === 'ALL' ? 'all must approve' : 'any one is enough'}
-              </span>
-            )}
-          </dd>
-        </div>
-      ))}
-    </dl>
   );
 }
 
 function BuyerForm({ buyer }: { buyer: Buyer | null }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  // Only Admin sets the default chain and deletes buyers (D27, D33)
-  const isAdmin = useMe().data?.capabilities.includes('ADMIN') ?? false;
-  const [slots, setSlots] = useState<SlotValue[]>(() =>
-    buyer
-      ? buyer.slots.map((s) => ({ slot: s.slot, people: s.people, gate: s.gate }))
-      : emptySlots(),
-  );
+  // Admin and Marketing set the default chain (D52); only Admin deletes buyers (D33)
+  const me = useMe().data;
+  const isAdmin = me?.capabilities.includes('ADMIN') ?? false;
+  const [slots, setSlots] = useState<SlotValue[]>(() => {
+    if (buyer) return buyer.slots.map((s) => ({ slot: s.slot, people: s.people, gate: s.gate }));
+    // A buyer Marketing adds starts with them as its Marketing person
+    const own: PersonOption[] =
+      me && !isAdmin ? [{ id: me.id, name: me.name, email: me.email }] : [];
+    return emptySlots().map((s) => (s.slot === 'MARKETING' ? { ...s, people: own } : s));
+  });
   const form = useForm<Details>({
     resolver: zodResolver(DetailsSchema),
     defaultValues: {
@@ -111,16 +97,11 @@ function BuyerForm({ buyer }: { buyer: Buyer | null }) {
     mutationFn: (details: Details) => {
       const body = {
         ...details,
-        // Only Admin sends the chain; Marketing's saves leave it as it is (D27)
-        ...(isAdmin
-          ? {
-              slots: slots.map((s) => ({
-                slot: s.slot,
-                employeeIds: s.people.map((p) => p.id),
-                gate: s.gate,
-              })),
-            }
-          : {}),
+        slots: slots.map((s) => ({
+          slot: s.slot,
+          employeeIds: s.people.map((p) => p.id),
+          gate: s.gate,
+        })),
       };
       return buyer ? api.buyers.update(buyer.id, body) : api.buyers.create(body);
     },
@@ -139,7 +120,7 @@ function BuyerForm({ buyer }: { buyer: Buyer | null }) {
       : {};
   const problems = { ...slotValueProblems(slots, false), ...serverProblems };
   const onSubmit = form.handleSubmit((details) => {
-    if (isAdmin && Object.keys(slotValueProblems(slots, false)).length > 0) return;
+    if (Object.keys(slotValueProblems(slots, false)).length > 0) return;
     save.mutate(details);
   });
   const text = (
@@ -227,11 +208,7 @@ function BuyerForm({ buyer }: { buyer: Buyer | null }) {
               approve or any one is enough.
             </p>
           </div>
-          {isAdmin ? (
-            <SlotEditor value={slots} onChange={setSlots} showGates problems={problems} />
-          ) : (
-            <ChainSummary slots={slots} />
-          )}
+          <SlotEditor value={slots} onChange={setSlots} showGates problems={problems} />
         </section>
 
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
@@ -254,7 +231,7 @@ function BuyerForm({ buyer }: { buyer: Buyer | null }) {
           </Button>
         </div>
       </div>
-      <RulesNote canEditChain={isAdmin} />
+      <RulesNote isAdmin={isAdmin} />
     </form>
   );
 }
@@ -265,6 +242,8 @@ export function BuyerFormPage() {
     queryKey: ['buyers', 'detail', id],
     queryFn: ({ signal }) => api.buyers.get(id!, signal),
     enabled: Boolean(id),
+    // Always opened fresh: the form copies it once, and saving an old copy would undo a newer chain
+    gcTime: 0,
   });
 
   const title = id ? (buyer.data ? `Edit ${buyer.data.name}` : 'Edit buyer') : 'Add buyer';

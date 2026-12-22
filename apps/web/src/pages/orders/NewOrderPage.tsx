@@ -103,7 +103,7 @@ export function NewOrderPage() {
                 queryKey="new-order-buyers"
                 value={buyer}
                 search={async (q, signal) =>
-                  (await api.lookups.buyers(q, signal)).map((b) => ({
+                  (await api.lookups.buyers(q, signal, true)).map((b) => ({
                     id: b.id,
                     label: b.name,
                     hint: [b.code, b.country].filter(Boolean).join(' · ') || undefined,
@@ -117,7 +117,7 @@ export function NewOrderPage() {
               />
               {attempted && !buyer && <p className="text-destructive text-xs">Choose a buyer</p>}
               <p className="text-muted-foreground text-xs">
-                Missing?{' '}
+                You see the buyers whose chain you’re in. Missing one?{' '}
                 <Link to="/admin/buyers/new" className="text-primary hover:underline">
                   Add it in Buyers
                 </Link>

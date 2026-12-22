@@ -10,8 +10,9 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { withCapability } from '../auth/sessions.js';
 import { buyers, employeeCapabilities, employees } from '../db/schema.js';
+import { buyerVisibleTo } from '../domain/buyer-access.js';
 import { notFound } from '../errors.js';
-import { requireCapability, requireUser } from '../plugins/auth.js';
+import { currentUser, requireCapability, requireUser } from '../plugins/auth.js';
 import { slotsFor } from './buyers.js';
 import type { RouteDeps } from './deps.js';
 import { prefixPattern } from './query-helpers.js';
@@ -48,11 +49,12 @@ export const lookupRoutes: FastifyPluginAsyncZod<RouteDeps> = async (app, { db }
       onRequest: requireCapability('ADMIN', 'MARKETING'),
       schema: { params: IdParam, response: { 200: SlotAssignment.array() } },
     },
-    async ({ params }) => {
+    async (request) => {
+      const { params } = request;
       const [exists] = await db
         .select({ id: buyers.id })
         .from(buyers)
-        .where(eq(buyers.id, params.id));
+        .where(and(eq(buyers.id, params.id), buyerVisibleTo(currentUser(request))));
       if (!exists) throw notFound('Buyer');
       return (await slotsFor(db, [params.id])).get(params.id)!;
     },
@@ -63,11 +65,16 @@ export const lookupRoutes: FastifyPluginAsyncZod<RouteDeps> = async (app, { db }
     {
       onRequest: requireUser,
       schema: {
-        querystring: z.object({ q: z.string().trim().max(100).default('') }),
+        querystring: z.object({
+          q: z.string().trim().max(100).default(''),
+          /** Only the buyers this person can start an order for (D52) */
+          forOrder: z.literal('yes').optional(),
+        }),
         response: { 200: BuyerOption.array() },
       },
     },
-    async ({ query }) => {
+    async (request) => {
+      const { query } = request;
       const pattern = query.q ? prefixPattern(query.q) : undefined;
       return db
         .select({ id: buyers.id, name: buyers.name, code: buyers.code, country: buyers.country })
@@ -75,6 +82,7 @@ export const lookupRoutes: FastifyPluginAsyncZod<RouteDeps> = async (app, { db }
         .where(
           and(
             eq(buyers.isActive, true),
+            query.forOrder ? buyerVisibleTo(currentUser(request)) : undefined,
             pattern
               ? or(
                   sql`lower(${buyers.name}) like ${pattern}`,

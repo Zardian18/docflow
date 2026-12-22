@@ -405,10 +405,17 @@ describe.skipIf(!TEST_DB_URL)('private messages, Phase 2 privacy, payment proof 
     const [buyer] = (
       await db.execute<{ id: string }>(sql`select id from buyers order by name limit 1`)
     ).rows;
-    const created = await as.mohan!.post('/v1/orders', {
-      buyerId: buyer!.id,
-      slots: [{ slot: 'MARKETING', employeeIds: [ids.mohan] }],
-    });
+    // Only a member of the buyer's chain starts its orders (D52)
+    const setMarketing = async (employeeId: string) =>
+      (
+        await db.execute<{ employee_id: string }>(sql`
+          with old as (select employee_id from buyer_slot_people where buyer_id = ${buyer!.id} and slot = 'MARKETING')
+          update buyer_slot_people set employee_id = ${employeeId}
+           where buyer_id = ${buyer!.id} and slot = 'MARKETING' returning (select employee_id from old)`)
+      ).rows[0]!.employee_id;
+    const usual = await setMarketing(ids.mohan);
+    const created = await as.mohan!.post('/v1/orders', { buyerId: buyer!.id });
+    await setMarketing(usual);
     expect(created.statusCode, created.body).toBe(201);
     const order = created.json().id as string;
     const chain = (await detail('admin', order)).slots;

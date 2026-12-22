@@ -246,8 +246,13 @@ export const api = {
       get(PersonOption.array(), `/v1/lookups/people?${listParams({ capability, q })}`, signal),
     buyerSlots: (id: string, signal?: AbortSignal) =>
       get(SlotAssignment.array(), `/v1/lookups/buyers/${seg(id)}/slots`, signal),
-    buyers: (q: string, signal?: AbortSignal) =>
-      get(BuyerOption.array(), `/v1/lookups/buyers?${listParams({ q })}`, signal),
+    /** `forOrder`: only the buyers this person can start an order for (D52) */
+    buyers: (q: string, signal?: AbortSignal, forOrder = false) =>
+      get(
+        BuyerOption.array(),
+        `/v1/lookups/buyers?${listParams({ q, ...(forOrder ? { forOrder: 'yes' } : {}) })}`,
+        signal,
+      ),
   },
 
   orders: {
