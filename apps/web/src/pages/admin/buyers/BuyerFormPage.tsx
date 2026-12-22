@@ -242,6 +242,8 @@ export function BuyerFormPage() {
     queryKey: ['buyers', 'detail', id],
     queryFn: ({ signal }) => api.buyers.get(id!, signal),
     enabled: Boolean(id),
+    // Always opened fresh: the form copies it once, and saving an old copy would undo a newer chain
+    gcTime: 0,
   });
 
   const title = id ? (buyer.data ? `Edit ${buyer.data.name}` : 'Edit buyer') : 'Add buyer';
