@@ -32,12 +32,12 @@ for (const width of [1440, 375])
       await creator.getByLabel('Artwork brief').fill('Two print-ready panels for the new bottle');
       // Optional reference documents for Design (D49)
       const refs = creator.getByRole('group', { name: 'Documents for Design' });
-      for (const [i, file] of ['reference-1.pdf', 'reference-2.pdf'].entries()) {
+      for (const [i, file] of ['reference-1.ai', 'reference-2.pdf'].entries()) {
         if (i) await refs.getByRole('button', { name: 'Add another document' }).click();
         await refs
           .locator('input[type=file]')
           .nth(i)
-          .setInputFiles({ name: file, mimeType: 'application/pdf', buffer: pdf(file) });
+          .setInputFiles({ name: file, mimeType: 'application/octet-stream', buffer: pdf(file) });
         await expect(refs.getByText('Uploaded', { exact: true })).toHaveCount(i + 1);
       }
       await creator.getByRole('button', { name: 'Request artwork' }).click();
@@ -76,8 +76,14 @@ for (const width of [1440, 375])
         design
           .locator('summary')
           .filter({ hasText: product })
-          .getByText(/2 documents attached/),
+          .getByText(/2 documents from the Creator/),
       ).toBeVisible();
+      await expect(
+        field.getByText('Sent by the Creator, Sara Khan, with this request'),
+      ).toBeVisible();
+      // Any type can be sent (D50); one a browser can't show is offered as a download only
+      await expect(field.getByRole('button', { name: 'Download reference-1.ai' })).toBeVisible();
+      await expect(field.getByRole('button', { name: 'View reference-1.ai' })).toHaveCount(0);
       const reference = design.waitForEvent('download');
       await field.getByRole('button', { name: 'Download reference-2.pdf' }).click();
       expect(await readFile((await (await reference).path())!)).toEqual(pdf('reference-2.pdf'));
@@ -90,7 +96,7 @@ for (const width of [1440, 375])
       await expect(card(creator)).toContainText('With Design');
       await open(design);
       for (const [i, name] of ['Front panel', 'Back panel'].entries()) {
-        if (i) await field.getByRole('button', { name: 'Add another PDF' }).click();
+        if (i) await field.getByRole('button', { name: 'Add another file' }).click();
         await field.getByLabel(`Document name ${i + 1}`).fill(name);
         await field
           .locator('input[type=file]')

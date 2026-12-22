@@ -6,12 +6,14 @@ import {
   EXPORT_ORDER_V4,
   MAX_UPLOAD_BYTES,
   mimeForFileName,
+  OTHER_FILE_MIME,
   PresignRequest,
   slotProblems,
   SLOTS,
   stageSkipped,
   TEMPLATES,
   templateProblems,
+  viewableInline,
   type Template,
 } from './index.js';
 
@@ -197,6 +199,14 @@ describe('uploads (Q63)', () => {
       ).toBe(true);
     }
     expect(mimeForFileName('a.exe')).toBeNull();
+    // Other types upload only as plain bytes, never under a type a browser would open (D50)
+    const other = (contentType: string) =>
+      PresignRequest.safeParse({ fileName: 'label.ai', contentType, size: 10 }).success;
+    expect(other(OTHER_FILE_MIME)).toBe(true);
+    expect(other('text/html')).toBe(false);
+    expect(other('application/pdf')).toBe(false);
+    expect(viewableInline(OTHER_FILE_MIME)).toBe(false);
+    expect(viewableInline('image/svg+xml')).toBe(false);
     expect(
       PresignRequest.safeParse({
         fileName: 'a.pdf',

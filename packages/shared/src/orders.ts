@@ -181,6 +181,7 @@ export const OrderArtworkFile = z.object({
   documentName: z.string(),
   setNumber: z.number().int().positive(),
   fileName: z.string(),
+  fileMime: z.string().default('application/pdf'),
   fileSize: z.number().int(),
 });
 export type OrderArtworkFile = z.infer<typeof OrderArtworkFile>;

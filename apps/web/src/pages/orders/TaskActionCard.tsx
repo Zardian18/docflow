@@ -363,6 +363,7 @@ export function TaskActionCard({
               {earlierKinds.has(d.kind) && ' · already attached; upload only to replace it'}
             </span>
             <FileDropzone
+              anyType={d.kind === 'ARTWORK'}
               compact
               label={`Drop the ${DOC_KIND_LABEL[d.kind]} here, or click to browse`}
               state={uploads[d.kind] ?? { kind: 'empty' }}

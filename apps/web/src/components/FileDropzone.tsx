@@ -1,4 +1,4 @@
-import { MAX_UPLOAD_BYTES, mimeForFileName } from '@docflow/shared';
+import { MAX_UPLOAD_BYTES, mimeForFileName, OTHER_FILE_MIME } from '@docflow/shared';
 import { CheckCircle2, FileText, RotateCcw, UploadCloud, X } from 'lucide-react';
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { Button } from '@/components/ui/button';
@@ -13,8 +13,8 @@ export type UploadState =
   | { kind: 'error'; file: File | null; message: string };
 
 /** Client-side check before anything is sent (the server and storage enforce it too, Q63). */
-function problemWith(file: File): string | null {
-  if (!mimeForFileName(file.name))
+function problemWith(file: File, anyType: boolean): string | null {
+  if (!anyType && !mimeForFileName(file.name))
     return 'Only PDF, Word, Excel, JPG and PNG files can be uploaded.';
   if (file.size === 0) return 'This file is empty.';
   if (file.size > MAX_UPLOAD_BYTES)
@@ -32,12 +32,15 @@ export function FileDropzone({
   label = 'Drop a document here, or click to browse',
   compact = false,
   pdfOnly = false,
+  anyType = false,
 }: {
   state: UploadState;
   onChange: (s: UploadState) => void;
   label?: string;
   compact?: boolean;
   pdfOnly?: boolean;
+  /** Artwork: any file type; the unusual ones are download-only (D50) */
+  anyType?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -50,7 +53,7 @@ export function FileDropzone({
     const problem =
       pdfOnly && mimeForFileName(file.name) !== 'application/pdf'
         ? 'Choose a PDF file.'
-        : problemWith(file);
+        : problemWith(file, anyType);
     if (problem) {
       onChange({ kind: 'error', file: null, message: problem });
       return;
@@ -61,7 +64,7 @@ export function FileDropzone({
     try {
       const target = await api.uploads.presign({
         fileName: file.name,
-        contentType: mimeForFileName(file.name)!,
+        contentType: mimeForFileName(file.name) ?? OTHER_FILE_MIME,
         size: file.size,
       });
       await uploadToStorage(
@@ -95,7 +98,7 @@ export function FileDropzone({
     <input
       ref={inputRef}
       type="file"
-      accept={pdfOnly ? '.pdf' : '.pdf,.docx,.xlsx,.jpg,.jpeg,.png'}
+      accept={anyType ? undefined : pdfOnly ? '.pdf' : '.pdf,.docx,.xlsx,.jpg,.jpeg,.png'}
       className="sr-only"
       tabIndex={-1}
       aria-hidden
@@ -190,7 +193,11 @@ export function FileDropzone({
         <UploadCloud className="text-muted-foreground mb-1 size-6" aria-hidden />
         <span className="text-sm font-medium">{label}</span>
         <span className="text-muted-foreground text-xs">
-          {pdfOnly ? 'PDF up to 20 MB' : 'PDF, Word, Excel, JPG or PNG up to 20 MB'}
+          {anyType
+            ? 'Any file type, up to 20 MB each'
+            : pdfOnly
+              ? 'PDF up to 20 MB'
+              : 'PDF, Word, Excel, JPG or PNG up to 20 MB'}
         </span>
       </button>
       {state.kind === 'error' && (

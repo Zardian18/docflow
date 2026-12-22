@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { DocKind } from '@docflow/shared';
+import { OTHER_FILE_MIME, type DocKind } from '@docflow/shared';
 import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
 import type { Db, Tx } from '../db/client.js';
 import { documents, uploads } from '../db/schema.js';
@@ -95,6 +95,14 @@ export async function prepareFiles<K extends string>(
           'An upload has expired or was already used. Upload the file again.',
         );
       }
+      // Artwork can be any type (D50); every other kind keeps to the known ones
+      const anyType = w.kind === 'ARTWORK';
+      if (upload.fileMime === OTHER_FILE_MIME && !anyType) {
+        throw fileProblem(
+          'FILE_TYPE_NOT_ALLOWED',
+          `${upload.fileName}: only PDF, Word, Excel, JPG and PNG files can be attached here.`,
+        );
+      }
       if (!(await storage.head(upload.objectKey))) {
         throw fileProblem('UPLOAD_INCOMPLETE', 'A file did not finish uploading. Upload it again.');
       }
@@ -118,7 +126,10 @@ export async function prepareFiles<K extends string>(
         );
       }
       const head = await storage.readRange(fileKey, 0, 7);
-      if (!signatureMatches(upload.fileMime, head)) {
+      const matches = signatureMatches(upload.fileMime, head);
+      // Not what its name says: kept as plain bytes, so a browser never opens it
+      if (!matches && anyType) files.at(-1)!.fileMime = OTHER_FILE_MIME;
+      if (!matches && !anyType) {
         throw fileProblem(
           'FILE_TYPE_MISMATCH',
           `${upload.fileName} is not really the kind of file its name says.`,

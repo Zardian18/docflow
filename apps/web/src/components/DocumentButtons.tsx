@@ -48,17 +48,20 @@ export function DocumentButtons({
   );
 }
 
-/** View and Download for one artwork PDF (always a PDF, D44) */
+/** View (when a browser can show it) and Download for one artwork file (D44, D50) */
 export function ArtworkFileButtons({
   orderId,
   file,
 }: {
   orderId: string;
-  file: { id: string; requestId: string; documentName: string };
+  file: { id: string; requestId: string; documentName: string; fileMime: string };
 }) {
   return (
     <span className="flex shrink-0 gap-1">
-      {(['view', 'download'] as const).map((mode) => (
+      {(viewableInline(file.fileMime)
+        ? (['view', 'download'] as const)
+        : (['download'] as const)
+      ).map((mode) => (
         <Button
           key={mode}
           type="button"

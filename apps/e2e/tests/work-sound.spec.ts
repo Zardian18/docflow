@@ -103,8 +103,8 @@ test('open recipient hears new work and private shares once, not public or muted
   await p.getByRole('listitem').filter({ hasText: 'Muted sound test' }).getByRole('link').click();
   await p.waitForURL(/\/orders\/[0-9a-f-]{36}/);
   await check(2);
-  // Cookies are shared by both tabs. Change the account in tab two; tab one still
-  // thinks it is Sara. Its next dashboard response must not announce Lina's backlog.
+  // Cookies are shared by both tabs. Change the account in tab two; on return,
+  // tab one finds it is Lina now (D50) and must not announce Lina's backlog.
   await recipient.context.clearCookies();
   await tab.goto('/login');
   await tab.getByLabel('Email').fill(emailOf('lina'));
@@ -114,7 +114,11 @@ test('open recipient hears new work and private shares once, not public or muted
     'aria-pressed',
     'false',
   );
-  await check(2);
+  await p.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  await refreshWork(tab);
+  await p.waitForTimeout(550);
+  expect(await signals()).toHaveLength(2);
   await recipient.context.close();
   await sender.context.close();
 });
