@@ -28,8 +28,7 @@ for (const width of [1440, 375])
       await marketing.getByRole('button', { name: 'Create order' }).click();
       await marketing.waitForURL(/orders\/[0-9a-f-]{36}/);
       await creator.goto(marketing.url());
-      await creator.getByLabel('New product name').fill(product);
-      await creator.getByLabel('Artwork brief').fill('Two print-ready panels for the new bottle');
+      await creator.getByLabel('Title', { exact: true }).fill(product);
       // Optional reference documents for Design (D49)
       const refs = creator.getByRole('group', { name: 'Documents for Design' });
       for (const [i, file] of ['reference-1.ai', 'reference-2.pdf'].entries()) {
@@ -43,6 +42,13 @@ for (const width of [1440, 375])
       await creator.getByRole('button', { name: 'Request artwork' }).click();
       const card = (p: Page) => p.getByRole('article', { name: product, exact: true });
       await expect(card(creator)).toContainText('With Design');
+      // Everyone tracking the order sees that Design has it, not the Creator (D51)
+      await marketing.reload();
+      await expect(
+        marketing.getByText('Artwork requested · With Design team').first(),
+      ).toBeVisible();
+      await expect(marketing.getByText('With Creator: Sara Khan')).toHaveCount(0);
+      await expectNoSidewaysScroll(marketing, 'artwork tracking');
       const open = async (p: Page) => {
         await p.goto('/work');
         await p.locator('summary').filter({ hasText: product }).click();

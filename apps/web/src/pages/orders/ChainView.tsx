@@ -14,6 +14,7 @@ import {
   type Template,
 } from '@docflow/shared';
 import { Check, Circle, CircleDot, Clock3, CornerDownLeft, X } from 'lucide-react';
+import { ArtworkWaits } from '@/components/ArtworkWaits';
 import { PrivateBadge } from '@/components/PrivateBadge';
 import { ComponentPoList } from './ComponentPoList';
 import { StatusPill } from '@/components/StatusPill';
@@ -164,6 +165,8 @@ function TaskLine({
   product?: string;
 }) {
   const state = stateOf(task);
+  // Once all artwork is accepted, the Creator's wait starts then, not before the artwork (D51)
+  const since = task?.backSince ?? task?.waitingSince;
   const rounds = task ? order.rounds.filter((r) => r.taskId === task.id) : [];
   const votes = task ? order.votes.filter((v) => v.taskId === task.id) : [];
   return (
@@ -191,7 +194,8 @@ function TaskLine({
             </span>
           )}
           {task?.tag && <StatusPill tone="grey">{TAG_LABEL[task.tag]}</StatusPill>}
-          {task?.status === 'OPEN' && task.holder && (
+          {task && task.artwork.length > 0 && <ArtworkWaits waits={task.artwork} />}
+          {task?.status === 'OPEN' && task.holder && task.artwork.length === 0 && (
             // Several named people make a long label: let it wrap on narrow screens
             <StatusPill tone="amber" className="max-w-full whitespace-normal">
               With {task.holder.label}
@@ -201,9 +205,9 @@ function TaskLine({
           {state === 'waiting' && <StatusPill tone="grey">Waiting for a fix</StatusPill>}
         </p>
         <p className="text-muted-foreground mt-0.5 text-xs">
-          {task?.status === 'OPEN' && task.waitingSince && (
+          {task?.status === 'OPEN' && since && task.artwork.length === 0 && (
             <>
-              Since {formatDateTime(task.waitingSince)} ({waitedFor(task.waitingSince)})
+              Since {formatDateTime(since)} ({waitedFor(since)})
               {task.held && ` · ${days(task.held.days)} with them in total`}
             </>
           )}

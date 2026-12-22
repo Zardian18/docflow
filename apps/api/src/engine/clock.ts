@@ -39,14 +39,23 @@ export interface Interval {
 /**
  * Tracker C (Q50): total time a holder has had a task, rounded up to whole days. In the
  * owner's example (day 1 with Materials, three days with Regulation, then a day of rework)
- * Materials shows 2 days: the time with Regulation isn't counted.
+ * Materials shows 2 days: the time with Regulation isn't counted. `away` is time inside those
+ * intervals when someone else really had it (artwork during the CBM, D51); it may overlap.
  */
-export function heldClock(intervals: Interval[], now = new Date()) {
+export function heldClock(intervals: Interval[], now = new Date(), away: Interval[] = []) {
   if (intervals.length === 0) return null;
-  const ms = intervals.reduce(
-    (sum, i) => sum + Math.max(0, (i.endedAt ?? now).getTime() - i.startedAt.getTime()),
-    0,
-  );
+  const span = (i: Interval) => [i.startedAt.getTime(), (i.endedAt ?? now).getTime()] as const;
+  const others = away.map(span).sort((a, b) => a[0] - b[0]);
+  const ms = intervals.reduce((sum, i) => {
+    const [start, end] = span(i);
+    let held = Math.max(0, end - start);
+    let from = start;
+    for (const [s, e] of others) {
+      held -= Math.max(0, Math.min(e, end) - Math.max(s, from));
+      from = Math.max(from, e);
+    }
+    return sum + held;
+  }, 0);
   const first = intervals.reduce((a, b) => (a.startedAt < b.startedAt ? a : b));
   return { days: Math.ceil(ms / DAY_MS), since: first.startedAt.toISOString() };
 }

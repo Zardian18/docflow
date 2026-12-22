@@ -180,6 +180,7 @@ export const api = {
             ref: z.string(),
             productName: z.string(),
             documents: z.number().default(0),
+            since: z.string().nullable().default(null),
           }),
         ),
         cover ? '/v1/artwork-work?cover=yes' : '/v1/artwork-work',

@@ -10,6 +10,7 @@ import { ArrowLeft, Pencil } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { toast } from 'sonner';
+import { ArtworkWaits } from '@/components/ArtworkWaits';
 import { CbmArtwork } from '@/components/CbmArtwork';
 import { ArtworkFileButtons, DocumentButtons } from '@/components/DocumentButtons';
 import { PrivateBadge } from '@/components/PrivateBadge';
@@ -328,6 +329,11 @@ export function OrderPage() {
             <p className="mt-1">
               <StatusPill tone={ORDER_TONE[o.status]}>{orderStatusLabel(o.status)}</StatusPill>
             </p>
+            {o.artwork.length > 0 && (
+              <div className="mt-2">
+                <ArtworkWaits waits={o.artwork} />
+              </div>
+            )}
             {o.current.length > 0 && (
               <p className="text-muted-foreground mt-1 text-xs">Now: {o.current.join(', ')}</p>
             )}

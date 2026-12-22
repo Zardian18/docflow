@@ -3,6 +3,19 @@ import { dayCount, heldClock, localDay, sinceClock } from './clock.js';
 
 const at = (s: string) => new Date(s);
 
+it('leaves out time others had it inside an interval, overlaps counted once (D51)', () => {
+  const hour = (h: number) => new Date(Date.UTC(2026, 0, 1, h));
+  const held = [{ startedAt: hour(0), endedAt: null }];
+  const away = [
+    { startedAt: hour(10), endedAt: hour(60) },
+    { startedAt: hour(20), endedAt: hour(40) },
+    { startedAt: hour(70), endedAt: null },
+  ];
+  expect(heldClock(held, hour(100))!.days).toBe(5);
+  // 0-10 and 60-70: 20 hours
+  expect(heldClock(held, hour(100), away)!.days).toBe(1);
+});
+
 describe('Tracker C: time a team has held a task (Q50)', () => {
   it('matches the owner’s example: day 1, three days with Regulation, a day of rework = 2 days', () => {
     // Materials drafts on day 1 (09:00–17:00) and sends it; Regulation has it for 3 days and
