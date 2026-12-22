@@ -542,7 +542,7 @@ Kept as internal legacy IDs only (renaming needs an enum migration and would not
 - **Marketing sets the default chain** when adding or editing a buyer, with the same people rules as Admin. A buyer they add has them as its Marketing person unless they name a colleague.
 - **Their own buyers only:** a Marketing person sees, edits and starts orders for the buyers whose default chain they are in, in New Order and in Buyer Master, and by direct link. A buyer with no Marketing person named stays visible to all of Marketing, so it can't disappear from everyone. Admin sees and edits all.
 - **Handing over:** naming a colleague as Marketing moves the buyer to them.
-- **Unchanged:** only Admin deletes buyers (D33). Marketing people already saw only orders they are named on or created. The buyer filter on the Orders list still offers every active buyer's name.
+- **Unchanged:** only Admin deletes buyers (D33). Marketing people already saw only orders they are named on or created. The buyer filter on the Orders list: D54.
 
 ### D53 — Phase 1 artwork: Creator, Design, Creator, inside the chain (owner, 22 Dec 2026)
 
@@ -552,3 +552,7 @@ Kept as internal legacy IDs only (renaming needs an enum migration and would not
 - **In the chain:** requests, files and the request form sit inside the CBM step of the order's chain. The block above My Work is gone: a request is an ordinary row in Design's My Work (and in Optional cover for Approvers) that opens the order.
 - **What Design sees in Phase 1:** opening the order shows only their request's place in the chain, with the Creator's documents and their own upload. No buyer name, other step, document, note or history. The order itself stays a 404 for them until Phase 2.
 - **Orders in progress follow it too:** `ARTWORK_ROUTES` was changed in place instead of adding a template version, a deliberate exception to invariant 2. The only live orders with artwork had just started, and moving them to a new version would have failed on the running API during the deploy. Migration 0027 hands anything waiting for Regulation back to the Creator.
+
+### D54 — The buyer filter names only buyers a person already sees (22 Dec 2026)
+
+**Status: DECIDED** by the project's coordinator from the owner's D52 and D53 requests; the owner can reverse it. The buyer list behind the Orders filter (`/v1/lookups/buyers`) returns only active buyers with an order the person can see and, for Marketing, those whose chain they can see. Admin and Approvers see all, as they see every order. Before, any signed-in person got every active buyer's name.
