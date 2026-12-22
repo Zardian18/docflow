@@ -240,7 +240,7 @@ export const artworkRoutes: FastifyPluginAsyncZod<
         if (['RETURN', 'ASK', 'ANSWER'].includes(input.action) && !input.comment)
           throw badRequest('A reason or clarification is required.');
         if ((input.action === 'SUBMIT') !== input.files.length > 0)
-          throw badRequest('Submit the complete named PDF set.');
+          throw badRequest('Submit the complete named set of files.');
         return { row, cycle };
       };
       await perform(db, false);
@@ -255,8 +255,6 @@ export const artworkRoutes: FastifyPluginAsyncZod<
         throw error;
       });
       try {
-        if (files.some((f) => f.fileMime !== 'application/pdf' || !/\.pdf$/i.test(f.fileName)))
-          throw badRequest('Artwork must be PDF.');
         await db.transaction(async (tx) => {
           const { row, cycle } = await perform(tx, true);
           const version = row.version + (input.action === 'SUBMIT' ? 1 : 0);
@@ -269,6 +267,7 @@ export const artworkRoutes: FastifyPluginAsyncZod<
                 documentName: input.files[i]!.documentName,
                 fileKey: f.fileKey,
                 fileName: f.fileName,
+                fileMime: f.fileMime,
                 fileSize: f.fileSize,
                 fileSha256: f.fileSha256,
               })),

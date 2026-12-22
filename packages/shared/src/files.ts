@@ -19,9 +19,15 @@ export const FILE_TYPES = {
 } as const;
 export type FileMime = keyof typeof FILE_TYPES;
 
+/**
+ * Any file type outside FILE_TYPES (D50). Accepted for artwork only, stored and served as plain
+ * bytes: never opened in the browser, always downloaded.
+ */
+export const OTHER_FILE_MIME = 'application/octet-stream';
+
 /** Files a browser can show itself (opened inline); everything else is only downloaded */
 export const viewableInline = (mime: string) =>
-  mime === 'application/pdf' || mime.startsWith('image/');
+  mime === 'application/pdf' || mime === 'image/jpeg' || mime === 'image/png';
 export const FILE_MIMES = Object.keys(FILE_TYPES) as [FileMime, ...FileMime[]];
 export const FileMime = z.enum(FILE_MIMES);
 
@@ -50,16 +56,17 @@ export const FileName = z
 export const PresignRequest = z
   .object({
     fileName: FileName,
-    contentType: FileMime,
+    contentType: z.union([FileMime, z.literal(OTHER_FILE_MIME)]),
     size: z
       .number()
       .int()
       .positive('The file is empty')
       .max(MAX_UPLOAD_BYTES, 'Files can be at most 20 MB'),
   })
-  .refine((v) => mimeForFileName(v.fileName) === v.contentType, {
+  // Whether a step takes other types is checked when the file is attached (D50)
+  .refine((v) => (mimeForFileName(v.fileName) ?? OTHER_FILE_MIME) === v.contentType, {
     path: ['fileName'],
-    message: 'Only PDF, Word, Excel, JPG and PNG files can be uploaded',
+    message: 'The file type does not match the file name',
   });
 export type PresignRequest = z.infer<typeof PresignRequest>;
 

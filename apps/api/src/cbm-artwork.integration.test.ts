@@ -135,7 +135,7 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
     ]);
     expect(statuses.map((r) => r.statusCode).sort()).toEqual([204, 409]);
   });
-  it('rejects non-PDF and mismatched bytes; v8 orders cannot acquire artwork', async () => {
+  it('takes any file type for artwork, download-only when unusual; v8 orders cannot acquire artwork', async () => {
     const id = await createOrder(),
       url = `/v1/orders/${id}/artwork`;
     const req = {
@@ -145,16 +145,22 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
     };
     const r = await clients.creator.post(url, req);
     expect(r.statusCode).toBe(201);
-    for (const [fileName, contentType, bytes] of [
-      ['image.png', 'image/png', Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])],
-      ['fake.pdf', 'application/pdf', Buffer.from('not a document')],
-    ] as const) {
+    const OTHER = 'application/octet-stream';
+    const files = [];
+    const wanted = [
+      ['image.png', 'image/png', Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), 'image/png'],
+      ['label.ai', OTHER, Buffer.from('%!PS-Adobe'), OTHER],
+      ['page.html', OTHER, Buffer.from('<script>alert(1)</script>'), OTHER],
+      // Named PDF but isn't one: kept, but never opened as a PDF
+      ['fake.pdf', 'application/pdf', Buffer.from('not a document'), OTHER],
+    ] as const;
+    for (const [fileName, contentType, bytes] of wanted) {
       const ticket = await clients.design.post('/v1/uploads/presign', {
         fileName,
         contentType,
         size: bytes.length,
       });
-      expect(ticket.statusCode).toBe(200);
+      expect(ticket.statusCode, ticket.body).toBe(200);
       const { uploadId } = ticket.json();
       const {
         rows: [f],
@@ -162,16 +168,43 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
         sql`select object_key from uploads where id=${uploadId}`,
       );
       storage.upload(f!.object_key, bytes, contentType);
-      expect(
-        (
-          await clients.design.post(`${url}/${r.json().id}/actions`, {
-            action: 'SUBMIT',
-            revision: 1,
-            files: [{ uploadId, documentName: 'Draft' }],
-          })
-        ).statusCode,
-      ).toBe(400);
+      files.push({ uploadId, documentName: fileName });
     }
+    const sent = await clients.design.post(`${url}/${r.json().id}/actions`, {
+      action: 'SUBMIT',
+      revision: 1,
+      files,
+    });
+    expect(sent.statusCode, sent.body).toBe(204);
+    const saved = (await clients.regulation.get(url)).json()[0].files as {
+      id: string;
+      fileName: string;
+      fileMime: string;
+    }[];
+    for (const [fileName, , , mime] of wanted) {
+      const f = saved.find((x) => x.fileName === fileName)!;
+      expect(f.fileMime).toBe(mime);
+      const link = await clients.regulation.get(`${url}/${r.json().id}/files/${f.id}?mode=view`);
+      expect(new URL(link.json().url).searchParams.get('disposition')).toBe(
+        mime === OTHER ? 'attachment' : 'inline',
+      );
+    }
+    const listed = (await detail('creator', id)).artworkFiles;
+    expect(listed.find((f) => f.fileName === 'label.ai')?.fileMime).toBe(OTHER);
+
+    // Other documents keep to the known types
+    const strict = await createOrder();
+    const odd = await clients.creator.post('/v1/uploads/presign', {
+      fileName: 'cbm.ai',
+      contentType: OTHER,
+      size: 3,
+    });
+    const refused = await clients.creator.post(
+      `/v1/tasks/${(await cbmFor('creator', strict)).id}/actions`,
+      { action: 'SUBMIT', uploads: [{ uploadId: odd.json().uploadId, kind: 'CBM' }] },
+    );
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json().error).toBe('FILE_TYPE_NOT_ALLOWED');
     const legacy = await createOrder();
     await setup.db.execute(sql`update orders set template_version=8 where id=${legacy}`);
     expect(
@@ -395,6 +428,11 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
     expect((await clients.design.get(`/v1/orders/${id}`)).statusCode).toBe(404);
     expect((await clients.design.get(`/v1/orders/${id}/timeline`)).statusCode).toBe(404);
     expect((await clients.design.get(url)).body).not.toContain('Marketing note');
+    // Nor through any list, search or dashboard
+    for (const path of ['/v1/work', '/v1/work?tab=COVER', '/v1/orders', '/v1/artwork-work'])
+      for (const secret of [marketingDoc.id, 'Marketing note'])
+        expect((await clients.design.get(path)).body).not.toContain(secret);
+    expect((await clients.design.get('/v1/orders')).json().total).toBe(0);
 
     // Design answers with several documents; the set is numbered from 1 as before
     const files = [

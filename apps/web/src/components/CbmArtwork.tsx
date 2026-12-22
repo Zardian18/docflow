@@ -42,7 +42,7 @@ function FileList({ row, files, label }: { row: Artwork; files: ArtworkFile[]; l
       <ul aria-label={label} className="mt-1 space-y-1">
         {files.map((f) => (
           <li key={f.id}>
-            {f.version > 0 && `Set ${f.version} · ${f.documentName} · `}
+            {f.version > 0 ? `Set ${f.version} · ${f.documentName} · ` : 'Creator’s document · '}
             {f.fileName}{' '}
             <span className="inline-flex gap-1 align-middle">
               {viewableInline(f.fileMime) && (
@@ -82,6 +82,7 @@ function RequestCard({ row }: { row: Artwork }) {
   const refresh = useRefresh();
   const [cover, setCover] = useState(false);
   const actions = cover ? row.coverActions : row.actions;
+  const requestedBy = row.history.find((e) => e.details.action === 'REQUEST')?.actor;
   const work = useMutation({
     mutationFn: (action: string) =>
       api.artwork.act(
@@ -110,7 +111,8 @@ function RequestCard({ row }: { row: Artwork }) {
       <FileList
         row={row}
         files={row.files.filter((f) => f.version === 0)}
-        label="Documents from the Creator"
+        // Named as the Creator's own files, whatever a file happens to be called (D50)
+        label={`Sent by the Creator${requestedBy ? `, ${requestedBy},` : ''} with this request`}
       />
       <FileList row={row} files={row.files.filter((f) => f.version > 0)} label="Artwork sets" />
       {row.history.map((e, i) => (
@@ -140,7 +142,7 @@ function RequestCard({ row }: { row: Artwork }) {
                 />
               </label>
               <FileDropzone
-                pdfOnly
+                anyType
                 compact
                 state={f.upload}
                 onChange={(upload) =>
@@ -153,7 +155,7 @@ function RequestCard({ row }: { row: Artwork }) {
             variant="outline"
             onClick={() => setFields([...fields, { name: '', upload: { kind: 'empty' } }])}
           >
-            Add another PDF
+            Add another file
           </Button>
         </>
       )}
@@ -250,6 +252,7 @@ export function CbmArtwork({
             {attachments.map((a, i) => (
               <div key={a.key} className="space-y-1">
                 <FileDropzone
+                  anyType
                   compact
                   label="Attach a document, or drop it here"
                   state={a.upload}
@@ -318,7 +321,7 @@ export function ArtworkQueue({ cover = false }: { cover?: boolean }) {
           <summary className="cursor-pointer font-medium wrap-anywhere">
             Artwork · {r.productName} · {r.ref}
             {r.documents > 0 &&
-              ` · ${r.documents} ${r.documents === 1 ? 'document' : 'documents'} attached`}
+              ` · ${r.documents} ${r.documents === 1 ? 'document' : 'documents'} from the Creator`}
           </summary>
           <CbmArtwork orderId={r.orderId} only={r.requestId} />
         </details>

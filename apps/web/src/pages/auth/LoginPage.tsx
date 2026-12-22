@@ -8,7 +8,7 @@ import { FullPageSpinner } from '@/components/FullPageSpinner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api, ApiError, errorMessage } from '@/lib/api';
-import { meQueryKey, useMe } from '@/lib/auth';
+import { dropOtherPersonsData, meQueryKey, useMe } from '@/lib/auth';
 import { homeFor } from '@/lib/people';
 import { AuthCard } from './AuthCard';
 
@@ -40,6 +40,7 @@ export function LoginPage() {
   const login = useMutation({
     mutationFn: api.auth.login,
     onSuccess: (user) => {
+      dropOtherPersonsData(queryClient, user);
       queryClient.setQueryData(meQueryKey, user);
       navigate(next ?? homeFor(user), { replace: true });
     },

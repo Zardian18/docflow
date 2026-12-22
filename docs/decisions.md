@@ -519,3 +519,11 @@ Kept as internal legacy IDs only (renaming needs an enum migration and would not
 - **Others:** the Creator and Approvers see them; Regulation sees them once Design has submitted a set, like the rest of the request. Admin and Marketing do not (D44).
 - **Design already sends several documents** per set ("Add another PDF"); those stay PDF only.
 - **Storage:** `artwork_files` with `version = 0`; Design's sets start at 1. No template change, so orders already in CBM preparation get it too. Documents can't be added to a request already sent.
+
+### D50 — Artwork can be any file type (owner, 22 Dec 2026)
+
+**Status: DECIDED.** Changes D24/Q63 and D44 for artwork only: the Creator's documents on an artwork request, Design's sets, and the Phase 2 artwork step take any file type. 20 MB per file stays.
+- **Safe handling:** PDF, JPG and PNG that really are those types open in the browser. Everything else is stored and served as plain bytes (`application/octet-stream`) and can only be downloaded. A file whose content doesn't match its name is kept, but download-only.
+- **Other steps** (CBM, PI, invoice and so on) keep PDF, Word, Excel, JPG and PNG, checked when the file is attached.
+- **Account switching:** when another person signs in in the same browser, everything loaded for the previous person is dropped, and coming back to a tab always re-checks who is signed in. Before, an open tab could keep showing the previous person's page for up to five minutes. The API was never affected.
+- **Labels:** Design sees the request's documents as "Sent by the Creator, <name>, with this request", so a file is never mistaken for another department's document because of its name.

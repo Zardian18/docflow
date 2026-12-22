@@ -344,6 +344,7 @@ export async function orderDetail(db: Db, user: AuthUser, orderId: string): Prom
           documentName: artworkFiles.documentName,
           setNumber: artworkFiles.version,
           fileName: artworkFiles.fileName,
+          fileMime: artworkFiles.fileMime,
           fileSize: artworkFiles.fileSize,
         })
         .from(artworkFiles)
