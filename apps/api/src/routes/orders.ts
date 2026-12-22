@@ -50,6 +50,7 @@ import {
 } from '../db/schema.js';
 import { canSeeComponents, seesPrivatePhaseByRole } from '../engine/access.js';
 import { sinceClock } from '../engine/clock.js';
+import { artworkProgress } from '../engine/artwork-progress.js';
 import { phase3Trackers } from '../engine/phase3-tracker.js';
 import { finalCbmId } from '../engine/final-cbm.js';
 import {
@@ -192,20 +193,29 @@ async function listOrders(db: Db, user: AuthUser, query: z.output<typeof OrderLi
           ),
         )
     : [];
-  const trackers = await phase3Trackers(
-    db,
-    rows.map((r) => r.id),
-  );
+  const [trackers, progress] = await Promise.all([
+    phase3Trackers(
+      db,
+      rows.map((r) => r.id),
+    ),
+    artworkProgress(
+      db,
+      rows.filter((r) => r.status === 'ACTIVE').map((r) => r.id),
+    ),
+  ]);
   return {
     items: rows.map((r) => {
       const template = findTemplate(r.templateKey, r.templateVersion);
       const hidden = r.asMarketing ? template.phasePrivacy?.phase : undefined;
+      const artwork = progress.get(r.id)?.waits ?? [];
       const current = [
         ...new Set(
           open
             .filter((t) => t.orderId === r.id)
             .map((t) => stepOf(template, t.stepKey))
             .filter((s) => s.phase !== hidden)
+            // While artwork is out, who has that is shown instead of the CBM step (D51)
+            .filter((s) => !artwork.length || s.key !== template.artworkPreparation?.parent)
             .map((s) => s.title),
         ),
       ];
@@ -217,6 +227,7 @@ async function listOrders(db: Db, user: AuthUser, query: z.output<typeof OrderLi
         status: r.status,
         phase: Number(r.phase),
         current,
+        artwork,
         trackerA: sinceClock(r.productionStartedAt, r.closedAt ?? undefined),
         phase3Tracker: trackers.get(r.id) ?? null,
         trackerB: sinceClock(r.chainStartedAt, r.closedAt ?? undefined),

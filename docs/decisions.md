@@ -527,3 +527,11 @@ Kept as internal legacy IDs only (renaming needs an enum migration and would not
 - **Other steps** (CBM, PI, invoice and so on) keep PDF, Word, Excel, JPG and PNG, checked when the file is attached.
 - **Account switching:** when another person signs in in the same browser, everything loaded for the previous person is dropped, and coming back to a tab always re-checks who is signed in. Before, an open tab could keep showing the previous person's page for up to five minutes. The API was never affected.
 - **Labels:** Design sees the request's documents as "Sent by the Creator, <name>, with this request", so a file is never mistaken for another department's document because of its name.
+
+### D51 — Artwork requests in tracking; the message is optional (owner, 22 Dec 2026)
+
+**Status: DECIDED.** Extends D44.
+- **Who has it:** while an artwork request is open, the order shows "Artwork requested · With Design team" and for how long, instead of the CBM step with the Creator. It follows the request: Regulation while checking, the Creator to answer or accept. It shows on the Orders list, the order page, the chain and My Work, to everyone who can see the order. The request's title, message and files stay as restricted as before.
+- **Clock:** counts from when the current holder got it, and starts again each time it comes back to them. Time with Design and Regulation no longer counts towards the Creator's total in the chain; after acceptance the Creator's wait counts from then.
+- **Tracking only:** derived from the requests and their history (`artworkProgress`); no stored state, migration or access change. The CBM step is still the Creator's, so the 120-hour reminder (D41) still goes to the Creator, who can chase the request.
+- **Only the title is required** on a request; the message and the documents are optional.

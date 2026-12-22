@@ -26,6 +26,7 @@ import {
   orderEvents,
 } from '../db/schema.js';
 import { sinceClock } from './clock.js';
+import { artworkProgress } from './artwork-progress.js';
 import { phase3Trackers } from './phase3-tracker.js';
 import { canSeeOrder, hasApproverRole } from './access.js';
 import { actionsOfKind, loadCtxs, taskAccess, type OrderCtx } from './engine.js';
@@ -230,11 +231,12 @@ export async function myWork(db: Db, user: AuthUser, query: Query): Promise<Work
   const dashboardOrderIds = [
     ...new Set([...orderIds, ...pending.map((r) => r.order_id), ...shared.map((n) => n.orderId)]),
   ];
-  const [docs, trackers] = await Promise.all([
+  const [docs, trackers, progress] = await Promise.all([
     orderIds.length
       ? db.select().from(documents).where(inArray(documents.orderId, orderIds))
       : Promise.resolve([]),
     phase3Trackers(db, dashboardOrderIds),
+    artworkProgress(db, orderIds),
   ]);
   const privacies = await privacyForMany(
     db,
@@ -284,6 +286,11 @@ export async function myWork(db: Db, user: AuthUser, query: Query): Promise<Work
           days: Math.ceil(Number(r.held_seconds) / 86_400),
           since: new Date(r.held_since).toISOString(),
         },
+        artwork:
+          r.step_key === template.artworkPreparation?.parent &&
+          r.holder_slot === template.artworkPreparation.creator
+            ? (progress.get(r.order_id)?.waits ?? [])
+            : [],
         trackerA: sinceClock(r.production_started_at ? new Date(r.production_started_at) : null),
         trackerB: sinceClock(r.chain_started_at ? new Date(r.chain_started_at) : null),
         actions: actionsOfKind(step.kind, r.side),

@@ -16,6 +16,7 @@ import { PageBody, PageHeader } from '@/components/PageHeader';
 import { ResponsiveTable, type Column } from '@/components/ResponsiveTable';
 import { EmptyState } from '@/components/States';
 import { Phase3Clock } from '@/components/Phase3Clock';
+import { ArtworkWaits } from '@/components/ArtworkWaits';
 import { StatusPill } from '@/components/StatusPill';
 import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
@@ -109,8 +110,9 @@ export function OrdersPage() {
       key: 'current',
       header: 'Now',
       cell: (o) => (
-        <span className="text-muted-foreground text-[13px]">
-          {o.current.length ? o.current.join(', ') : '—'}
+        <span className="text-muted-foreground flex flex-col gap-1 text-[13px]">
+          {o.artwork.length > 0 && <ArtworkWaits waits={o.artwork} />}
+          {o.current.length > 0 ? o.current.join(', ') : o.artwork.length > 0 ? null : '—'}
         </span>
       ),
     },

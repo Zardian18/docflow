@@ -73,6 +73,23 @@ export const Holder = z.object({
 });
 export type Holder = z.infer<typeof Holder>;
 
+/**
+ * Artwork requested during CBM preparation and not accepted yet (D51): who has it, how many
+ * requests, and since when (the longest-waiting one). For tracking; says nothing about content.
+ */
+export const ArtworkWait = z.object({
+  state: z.enum(['DESIGN', 'REGULATION', 'CLARIFY', 'CREATOR']),
+  count: z.number().int().positive(),
+  since: Instant,
+});
+export type ArtworkWait = z.infer<typeof ArtworkWait>;
+export const ARTWORK_WAIT_LABEL: Record<ArtworkWait['state'], { title: string; holder: string }> = {
+  DESIGN: { title: 'Artwork requested', holder: 'Design team' },
+  REGULATION: { title: 'Artwork being checked', holder: 'Regulation team' },
+  CLARIFY: { title: 'Design asked a question', holder: 'Creator' },
+  CREATOR: { title: 'Artwork ready to accept', holder: 'Creator' },
+};
+
 export const OrderSummary = z.object({
   id: z.uuid(),
   number: z.number().int(),
@@ -83,6 +100,8 @@ export const OrderSummary = z.object({
   phase: z.number().int().min(1).max(3),
   /** Titles of the steps open right now */
   current: z.array(z.string()),
+  /** Shown instead of the CBM step while artwork is out (D51) */
+  artwork: z.array(ArtworkWait).default([]),
   phase3Tracker: Phase3Tracker.nullable(),
   trackerA: Clock,
   trackerB: Clock,
@@ -145,6 +164,10 @@ export const TaskView = z.object({
   doneByName: z.string().nullable(),
   /** Tracker C for the current holder (time they have held it in total) */
   held: Clock,
+  /** The CBM step while artwork is out: who really has it (D51) */
+  artwork: z.array(ArtworkWait).default([]),
+  /** The CBM step once all artwork was accepted: since when it is back with the Creator */
+  backSince: Instant.nullable().default(null),
   /** What the signed-in person can do on it now */
   actions: z.array(z.string()),
   /** The latest version of each document this step is about, that this person may open */
@@ -443,6 +466,8 @@ export const WorkItem = z.object({
   as: z.object({ team: Team.nullable(), slot: Slot.nullable(), label: z.string() }),
   waitingSince: Instant,
   held: Clock,
+  /** The CBM step while artwork is out: who really has it (D51) */
+  artwork: z.array(ArtworkWait).default([]),
   trackerA: Clock,
   trackerB: Clock,
   actions: z.array(z.string()),

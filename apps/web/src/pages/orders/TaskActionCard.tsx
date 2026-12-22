@@ -22,6 +22,7 @@ import { useId, useState } from 'react';
 import { toast } from 'sonner';
 import { BatchFields } from './BatchFields';
 import { emptyBatch } from './batchDraft';
+import { ArtworkWaits } from '@/components/ArtworkWaits';
 import { ReviewDocList } from '@/components/DocumentButtons';
 import { FileDropzone, type UploadState } from '@/components/FileDropzone';
 import { FormError } from '@/components/forms';
@@ -261,12 +262,20 @@ export function TaskActionCard({
           </h3>
           <p className="text-muted-foreground mt-0.5 text-[13px]">{step.help}</p>
         </div>
-        {task.waitingSince && (
+        {task.waitingSince && task.artwork.length === 0 && (
           <span className="text-status-amber text-xs font-medium whitespace-nowrap">
-            Waiting {waitedFor(task.waitingSince)}
+            Waiting {waitedFor(task.backSince ?? task.waitingSince)}
           </span>
         )}
       </div>
+      {task.artwork.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <ArtworkWaits waits={task.artwork} />
+          <p className="text-muted-foreground text-[13px]">
+            You can send the CBM once every artwork request is accepted.
+          </p>
+        </div>
+      )}
 
       {task.coverToken && (
         <p className="text-sm font-medium">Optional cover for {task.holder?.label}</p>

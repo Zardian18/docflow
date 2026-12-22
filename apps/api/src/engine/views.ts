@@ -52,6 +52,7 @@ import {
   type AudienceMembers,
 } from './access.js';
 import { dayCount, heldClock, localDay, sinceClock } from './clock.js';
+import { artworkProgress } from './artwork-progress.js';
 import { phase3Trackers } from './phase3-tracker.js';
 import { finalCbmId } from './final-cbm.js';
 import {
@@ -254,7 +255,7 @@ export async function taskViews(
   const sourceIds = ctx.tasks.flatMap((t) =>
     t.incomingEventId && t.status === 'OPEN' ? [t.incomingEventId] : [],
   );
-  const [intervals, names, sources] = await Promise.all([
+  const [intervals, names, sources, progress] = await Promise.all([
     db
       .select()
       .from(holderIntervals)
@@ -273,6 +274,7 @@ export async function taskViews(
           .from(orderEvents)
           .where(and(eq(orderEvents.orderId, ctx.order.id), inArray(orderEvents.id, sourceIds)))
       : [],
+    artworkProgress(db, [ctx.order.id]),
   ]);
   const order = new Map(ctx.template.steps.map((s, i) => [s.key, i]));
   const sorted = [...ctx.tasks].sort(
@@ -294,6 +296,14 @@ export async function taskViews(
       ? mine.filter((i) => i.holderTeam === holder.team && i.holderSlot === holder.slot)
       : [];
     const actions = await actionsFor(db, user, ctx, t, votes);
+    // Artwork during CBM preparation: the step is the Creator's, but others may have it (D51)
+    const cycle = ctx.template.artworkPreparation;
+    const out =
+      cycle && t.stepKey === cycle.parent && t.status === 'OPEN' && t.holderSlot === cycle.creator
+        ? progress.get(ctx.order.id)
+        : undefined;
+    const backSince =
+      out?.backSince && current && out.backSince > current.startedAt ? out.backSince : null;
     views.push({
       id: t.id,
       stepKey: t.stepKey,
@@ -319,7 +329,9 @@ export async function taskViews(
       waitingSince: iso(current?.startedAt ?? null),
       doneAt: iso(t.doneAt),
       doneByName: t.doneBy ? (names.get(t.doneBy) ?? null) : null,
-      held: holder ? heldClock(sameHolder) : null,
+      held: holder ? heldClock(sameHolder, new Date(), out?.away) : null,
+      artwork: out?.waits ?? [],
+      backSince: iso(backSince),
       actions,
       coverToken:
         current && taskAccess(user, ctx, t) === 'cover' ? coverToken(ctx, t, current.id) : null,
@@ -416,8 +428,9 @@ export async function orderDetail(db: Db, user: AuthUser, orderId: string): Prom
     status: o.status,
     phase: currentPhase(ctx),
     current: tasksView
-      .filter((t) => t.status === 'OPEN')
+      .filter((t) => t.status === 'OPEN' && t.artwork.length === 0)
       .map((t) => (t.productName ? `${t.title} · ${t.productName}` : t.title)),
+    artwork: tasksView.flatMap((t) => t.artwork),
     trackerA: sinceClock(o.productionStartedAt, o.closedAt ?? undefined),
     phase3Tracker: trackers.get(o.id) ?? null,
     trackerB: sinceClock(o.chainStartedAt, o.closedAt ?? undefined),

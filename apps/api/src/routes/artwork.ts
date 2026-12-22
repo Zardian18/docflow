@@ -59,13 +59,17 @@ export const artworkRoutes: FastifyPluginAsyncZod<
     { schema: { querystring: z.object({ cover: z.literal('yes').optional() }) } },
     async (req) => {
       const user = currentUser(req);
-      return db
+      const rows = await db
         .select({
           orderId: orders.id,
           ref: orders.ref,
           requestId: requests.id,
           productName: requests.productName,
           state: requests.state,
+          // When it last changed hands (D51)
+          since: sql<
+            string | null
+          >`(select max(e.created_at) from order_events e where e.order_id = ${orders.id} and e.type = 'CBM_ARTWORK' and e.details->>'requestId' = ${requests.id}::text)`,
           // What the Creator attached to work from (D49)
           documents: sql<number>`(select count(*)::int from artwork_files f where f.request_id = ${requests.id} and f.version = 0)`,
         })
@@ -87,6 +91,7 @@ export const artworkRoutes: FastifyPluginAsyncZod<
           ),
         )
         .orderBy(asc(requests.createdAt));
+      return rows.map((r) => ({ ...r, since: r.since ? new Date(r.since).toISOString() : null }));
     },
   );
   app.post(
@@ -98,7 +103,8 @@ export const artworkRoutes: FastifyPluginAsyncZod<
         body: z.strictObject({
           preparation: z.iso.datetime(),
           productName: z.string().trim().min(1).max(200),
-          brief: z.string().trim().min(1).max(4000),
+          /** Optional (D51): the title is enough */
+          brief: z.string().trim().max(4000).default(''),
           /** Optional documents for Design to work from, any accepted type (D49) */
           uploadIds: z.array(z.uuid()).max(20).default([]),
         }),
@@ -168,7 +174,7 @@ export const artworkRoutes: FastifyPluginAsyncZod<
             actorId: user.id,
             actingAs: cycle.creator,
             type: 'CBM_ARTWORK',
-            comment: req.body.brief,
+            comment: req.body.brief || null,
             details: { requestId: r!.id, productName: req.body.productName, action: 'REQUEST' },
           });
           return r!;

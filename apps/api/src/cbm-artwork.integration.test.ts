@@ -455,6 +455,67 @@ describe.skipIf(!TEST_DB_URL)('Phase 1 artwork', () => {
       ['Front', 1],
     ]);
   });
+  it('tracks who has the artwork, for everyone who sees the order, without its content (D51)', async () => {
+    const id = await createOrder();
+    const url = `/v1/orders/${id}/artwork`;
+    const preparation = (await cbmFor('creator', id)).waitingSince;
+    // Only the title is needed
+    expect((await clients.creator.post(url, { preparation, productName: ' ' })).statusCode).toBe(
+      400,
+    );
+    const created = await clients.creator.post(url, { preparation, productName: 'Hidden title' });
+    expect(created.statusCode, created.body).toBe(201);
+    const rid = created.json().id as string;
+    let revision = 1;
+    const step = async (who: keyof typeof people, action: string, extra: object = {}) => {
+      const r = await clients[who].post(`${url}/${rid}/actions`, {
+        action,
+        revision: revision++,
+        ...extra,
+      });
+      expect(r.statusCode, r.body).toBe(204);
+    };
+    const seen = async (state: string) => {
+      for (const who of ['admin', 'marketing', 'creator', 'approver'] as const) {
+        const d = await detail(who, id);
+        const task = d.tasks.find((t) => t.stepKey === 'cbm')!;
+        expect(task.artwork).toMatchObject([{ state, count: 1 }]);
+        expect(d.artwork).toEqual(task.artwork);
+        expect(d.current).toEqual([]);
+        const list = (await clients[who].get('/v1/orders?pageSize=100')).json().items;
+        const row = list.find((o: { id: string }) => o.id === id);
+        expect(row.artwork).toEqual(task.artwork);
+        expect(row.current).toEqual([]);
+      }
+      expect((await clients.marketing.get(`/v1/orders/${id}`)).body).not.toContain('Hidden title');
+      return (await cbmFor('marketing', id)).artwork[0]!.since;
+    };
+    const first = await seen('DESIGN');
+    const mine = (await clients.creator.get('/v1/work')).json().items;
+    expect(mine.find((w: { orderId: string }) => w.orderId === id).artwork).toMatchObject([
+      { state: 'DESIGN' },
+    ]);
+    await step('design', 'ASK', { comment: 'Which size?' });
+    await seen('CLARIFY');
+    await step('creator', 'ANSWER', { comment: '3x10' });
+    // Design's clock starts again when it comes back to them
+    expect((await seen('DESIGN')) > first).toBe(true);
+    const file = { uploadId: (await upload('design')).uploadId, documentName: 'Label' };
+    await step('design', 'SUBMIT', { files: [file] });
+    await seen('REGULATION');
+    await step('regulation', 'APPROVE');
+    await seen('CREATOR');
+    await step('creator', 'ACCEPT');
+    const back = await cbmFor('marketing', id);
+    expect(back.artwork).toEqual([]);
+    expect(back.holder?.slot).toBe('CREATOR');
+    expect(back.backSince! > first).toBe(true);
+    // The form token for further requests is still the Creator's own assignment
+    expect(back.waitingSince).toBe(preparation);
+    expect((await detail('marketing', id)).current).toEqual(['CBM']);
+    // Tracking gives Design nothing it didn't have
+    expect((await clients.design.get(`/v1/orders/${id}`)).statusCode).toBe(404);
+  });
   it('blocks CBM submission for an explicit request without granting early order access', async () => {
     const id = await createOrder();
     const url = `/v1/orders/${id}/artwork`;

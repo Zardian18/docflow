@@ -23,6 +23,7 @@ import { PageBody, PageHeader } from '@/components/PageHeader';
 import { ResponsiveTable, type Column } from '@/components/ResponsiveTable';
 import { EmptyState, ErrorState, ListSkeleton } from '@/components/States';
 import { Phase3Clock } from '@/components/Phase3Clock';
+import { ArtworkWaits } from '@/components/ArtworkWaits';
 import { StatusPill } from '@/components/StatusPill';
 import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
@@ -116,6 +117,7 @@ export function WorkPage() {
             {w.title}
             {w.productName && <span className="text-muted-foreground"> · {w.productName}</span>}
           </span>
+          {w.artwork.length > 0 && <ArtworkWaits waits={w.artwork} />}
           <span className="flex flex-wrap gap-1.5">
             <StatusPill tone="blue">{w.cover ? `Cover for ${w.as.label}` : w.as.label}</StatusPill>
             {w.tag && <StatusPill tone="grey">{TAG_LABEL[w.tag]}</StatusPill>}

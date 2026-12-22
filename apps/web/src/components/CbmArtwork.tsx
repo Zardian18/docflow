@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FileDropzone, type UploadState } from '@/components/FileDropzone';
+import { waitedFor } from '@/lib/labels';
 import { openArtworkFile } from '@/lib/documents';
 import { api, ApiError, errorMessage, type Artwork } from '@/lib/api';
 const labels: Record<string, string> = {
@@ -107,7 +108,7 @@ function RequestCard({ row }: { row: Artwork }) {
       <h3 className="font-semibold">
         {row.productName} · {states[row.state]}
       </h3>
-      <p className="whitespace-pre-wrap">{row.brief}</p>
+      {row.brief && <p className="whitespace-pre-wrap">{row.brief}</p>}
       <FileList
         row={row}
         files={row.files.filter((f) => f.version === 0)}
@@ -237,11 +238,11 @@ export function CbmArtwork({
             sending the CBM.
           </p>
           <label>
-            New product name
+            Title
             <Input value={name} onChange={(e) => setName(e.target.value)} />
           </label>
           <label>
-            Artwork brief
+            Message (optional)
             <Textarea value={brief} onChange={(e) => setBrief(e.target.value)} />
           </label>
           <div role="group" aria-label="Documents for Design" className="space-y-2">
@@ -292,7 +293,7 @@ export function CbmArtwork({
             )}
           </div>
           <Button
-            disabled={!name.trim() || !brief.trim() || !uploadsSettled || add.isPending}
+            disabled={!name.trim() || !uploadsSettled || add.isPending}
             onClick={() => add.mutate()}
           >
             Request artwork
@@ -322,6 +323,7 @@ export function ArtworkQueue({ cover = false }: { cover?: boolean }) {
             Artwork · {r.productName} · {r.ref}
             {r.documents > 0 &&
               ` · ${r.documents} ${r.documents === 1 ? 'document' : 'documents'} from the Creator`}
+            {r.since && ` · waiting ${waitedFor(r.since)}`}
           </summary>
           <CbmArtwork orderId={r.orderId} only={r.requestId} />
         </details>
