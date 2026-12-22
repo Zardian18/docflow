@@ -16,6 +16,8 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import type { z } from 'zod';
 import type { DbOrTx } from '../db/client.js';
 import { buyers, buyerSlotGates, buyerSlotPeople, employees } from '../db/schema.js';
+import type { AuthUser } from '../auth/sessions.js';
+import { buyerVisibleTo } from '../domain/buyer-access.js';
 import { deleteBuyer } from '../domain/deletion.js';
 import { checkSlots } from '../engine/engine.js';
 import { conflict, forbidden, isUniqueViolation, notFound } from '../errors.js';
@@ -69,8 +71,12 @@ export async function slotsFor(db: DbOrTx, buyerIds: string[]) {
   return result;
 }
 
-async function getBuyer(db: DbOrTx, id: string) {
-  const [row] = await db.select(columns).from(buyers).where(eq(buyers.id, id));
+/** One buyer, or 404; with `user`, also 404 for a buyer that isn't theirs (D52) */
+async function getBuyer(db: DbOrTx, id: string, user?: AuthUser) {
+  const [row] = await db
+    .select(columns)
+    .from(buyers)
+    .where(and(eq(buyers.id, id), user ? buyerVisibleTo(user) : undefined));
   if (!row) throw notFound('Buyer');
   return { ...row, slots: (await slotsFor(db, [id])).get(id)! };
 }
@@ -91,7 +97,8 @@ async function translateUniqueErrors<T>(run: () => Promise<T>): Promise<T> {
 
 /**
  * Buyer Master (Q3). The buyer is the company the order is for, and holds its default chain
- * (D27). Admin and Marketing keep the details up to date; only Admin sets the chain.
+ * (D27). Admin sees and edits every buyer. Marketing adds buyers, and sees and edits those
+ * whose chain they are in, the chain included (D52).
  */
 export const buyerRoutes: FastifyPluginAsyncZod<RouteDeps> = async (app, { db }) => {
   app.addHook('onRequest', requireCapability('ADMIN', 'MARKETING'));
@@ -99,7 +106,8 @@ export const buyerRoutes: FastifyPluginAsyncZod<RouteDeps> = async (app, { db })
   app.get(
     '/',
     { schema: { querystring: ListQuery, response: { 200: paginated(Buyer) } } },
-    async ({ query }) => {
+    async (request) => {
+      const { query } = request;
       const pattern = query.q ? containsPattern(query.q) : undefined;
       const where = and(
         pattern
@@ -110,6 +118,7 @@ export const buyerRoutes: FastifyPluginAsyncZod<RouteDeps> = async (app, { db })
             )
           : undefined,
         statusCondition(buyers.isActive, query.status),
+        buyerVisibleTo(currentUser(request)),
       );
       const [rows, [totals]] = await Promise.all([
         db
@@ -134,8 +143,8 @@ export const buyerRoutes: FastifyPluginAsyncZod<RouteDeps> = async (app, { db })
     },
   );
 
-  app.get('/:id', { schema: { params: IdParam, response: { 200: Buyer } } }, async ({ params }) =>
-    getBuyer(db, params.id),
+  app.get('/:id', { schema: { params: IdParam, response: { 200: Buyer } } }, async (request) =>
+    getBuyer(db, request.params.id, currentUser(request)),
   );
 
   /**
@@ -181,11 +190,13 @@ export const buyerRoutes: FastifyPluginAsyncZod<RouteDeps> = async (app, { db })
     );
   }
 
-  const chainOnlyForAdmin = (
-    user: ReturnType<typeof currentUser>,
-    body: z.output<typeof BuyerUpsert>,
-  ) => {
-    if (body.slots && !user.capabilities.includes('ADMIN')) throw forbidden();
+  /** A buyer Marketing adds is theirs, unless they name a colleague as its Marketing person */
+  const withCreator = (user: AuthUser, body: z.output<typeof BuyerUpsert>) => {
+    const named = body.slots?.find((s) => s.slot === 'MARKETING')?.employeeIds.length;
+    if (named || user.capabilities.includes('ADMIN')) return body;
+    const others = (body.slots ?? []).filter((s) => s.slot !== 'MARKETING');
+    const own = { slot: 'MARKETING' as const, employeeIds: [user.id], gate: null };
+    return { ...body, slots: [own, ...others] };
   };
 
   app.post(
@@ -193,8 +204,7 @@ export const buyerRoutes: FastifyPluginAsyncZod<RouteDeps> = async (app, { db })
     { schema: { body: BuyerUpsert, response: { 201: Buyer } } },
     async (request, reply) => {
       const user = currentUser(request);
-      chainOnlyForAdmin(user, request.body);
-      const id = await save(null, request.body);
+      const id = await save(null, withCreator(user, request.body));
       request.log.info({ buyerId: id, actorId: user.id }, 'buyer created');
       return reply.code(201).send(await getBuyer(db, id));
     },
@@ -205,8 +215,7 @@ export const buyerRoutes: FastifyPluginAsyncZod<RouteDeps> = async (app, { db })
     { schema: { params: IdParam, body: BuyerUpsert, response: { 200: Buyer } } },
     async (request) => {
       const user = currentUser(request);
-      chainOnlyForAdmin(user, request.body);
-      await getBuyer(db, request.params.id);
+      await getBuyer(db, request.params.id, user);
       await save(request.params.id, request.body);
       request.log.info({ buyerId: request.params.id, actorId: user.id }, 'buyer updated');
       return getBuyer(db, request.params.id);
@@ -214,7 +223,7 @@ export const buyerRoutes: FastifyPluginAsyncZod<RouteDeps> = async (app, { db })
   );
 
   // Only for buyers with no orders (D21); Marketing may create and edit buyers, only Admin
-  // deletes them, since that also removes the Admin-set default chain (D33)
+  // deletes them, since that also removes the default chain (D33)
   app.delete('/:id', { schema: { params: IdParam } }, async (request, reply) => {
     if (!currentUser(request).capabilities.includes('ADMIN')) throw forbidden();
     await deleteBuyer(db, request.params.id);

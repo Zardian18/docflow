@@ -46,16 +46,31 @@ test('Admin: a person in several teams, a buyer with its default chain and ALL/A
   ).toBeVisible();
   await context.close();
 
-  // Marketing sees the chain but can't change it
+  // Its Marketing person changes the permanent chain too (D52)
   const rohan = await signedIn(browser, 'rohan');
   await rohan.page.goto('/admin/buyers');
-  await rohan.page
+  const edit = rohan.page
     .getByRole('link', { name: 'Edit Lagos Pharmacy Ltd' })
-    .filter({ visible: true })
-    .click();
-  await expect(
-    rohan.page.getByText('Only Admin changes the default chain and deletes buyers.'),
-  ).toBeVisible();
-  await expect(rohan.page.getByRole('combobox', { name: /^Marketing:/ })).toHaveCount(0);
+    .filter({ visible: true });
+  await edit.click();
+  await expect(rohan.page.getByText(/Only Admin deletes buyers/)).toBeVisible();
+  await rohan.page.getByRole('combobox', { name: /^Creator:/ }).click();
+  await rohan.page.getByPlaceholder('Search by name').fill('Sara');
+  await rohan.page.getByRole('option', { name: /Sara Khan/ }).click();
+  await expectAccessible(rohan.page, 'buyer form for Marketing');
+  await rohan.page.getByRole('button', { name: 'Save buyer' }).click();
+  await rohan.page.waitForURL('**/admin/buyers');
+  await edit.click();
+  await expect(rohan.page.getByRole('combobox', { name: 'Creator: Sara Khan' })).toBeVisible();
+  // Another Marketing person doesn't see it, here or when starting an order
+  const nisha = await signedIn(browser, 'nisha');
+  await nisha.page.goto('/admin/buyers');
+  await expect(nisha.page.getByRole('table', { name: 'Buyers' })).toBeVisible();
+  await expect(nisha.page.getByText('Lagos Pharmacy Ltd')).toHaveCount(0);
+  await nisha.page.goto('/orders/new');
+  await nisha.page.getByRole('combobox', { name: /^Buyer:/ }).click();
+  await nisha.page.getByPlaceholder('Search buyers').fill('Lagos');
+  await expect(nisha.page.getByRole('option', { name: /Lagos/ })).toHaveCount(0);
+  await nisha.context.close();
   await rohan.context.close();
 });

@@ -167,17 +167,17 @@ describe.skipIf(!TEST_DB_URL)('v2 order engine, end to end', () => {
     expect(buyer.statusCode, buyer.body).toBe(201);
     expect(buyer.json()).toMatchObject({ code: 'ACM' });
     ids.buyer = buyer.json().id;
-    // Marketing keeps buyer details up to date but can't set the default chain (D27)
+    // Its Marketing person keeps the details and the default chain up to date (D52)
     expect(
       (await as.mkt!.put(`/v1/buyers/${ids.buyer}`, { name: 'Acme Imports', slots })).statusCode,
-    ).toBe(403);
+    ).toBe(200);
     const renamed = await as.mkt!.put(`/v1/buyers/${ids.buyer}`, {
       name: 'Acme Imports',
       code: 'ACM',
       country: 'United Arab Emirates',
     });
     expect(renamed.statusCode, renamed.body).toBe(200);
-    // Saved without `slots`, the chain stays as Admin set it
+    // Saved without `slots`, the chain stays as it was
     expect(renamed.json().slots.find((s: { slot: string }) => s.slot === 'PAY_HEAD')).toMatchObject(
       { gate: 'ANY', people: [{ id: ids.head1 }, { id: ids.head2 }] },
     );

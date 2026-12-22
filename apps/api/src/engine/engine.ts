@@ -59,6 +59,7 @@ import {
   tasks,
   teamMembers,
 } from '../db/schema.js';
+import { buyerVisibleTo } from '../domain/buyer-access.js';
 import { AppError, conflict, forbidden, notFound } from '../errors.js';
 import type { StorageService } from '../storage/storage.js';
 import { canSeeOrder, currentPhase, hasApproverRole, inSlot, seesPhase } from './access.js';
@@ -732,6 +733,17 @@ async function insertOrder(
   await db.transaction(async (tx) => {
     const [buyer] = await tx.select().from(buyers).where(eq(buyers.id, input.buyerId));
     if (!buyer?.isActive) throw badRequest('BUYER_UNAVAILABLE', 'Choose an active buyer.');
+    // Marketing starts orders only for buyers whose chain they are in (D52)
+    const [theirs] = await tx
+      .select({ id: buyers.id })
+      .from(buyers)
+      .where(and(eq(buyers.id, buyer.id), buyerVisibleTo(user)));
+    if (!theirs) {
+      throw badRequest(
+        'BUYER_NOT_YOURS',
+        'You can start orders only for buyers whose chain you are in.',
+      );
+    }
 
     const configured = await tx
       .select()

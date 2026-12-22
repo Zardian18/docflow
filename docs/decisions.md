@@ -535,3 +535,11 @@ Kept as internal legacy IDs only (renaming needs an enum migration and would not
 - **Clock:** counts from when the current holder got it, and starts again each time it comes back to them. Time with Design and Regulation no longer counts towards the Creator's total in the chain; after acceptance the Creator's wait counts from then.
 - **Tracking only:** derived from the requests and their history (`artworkProgress`); no stored state, migration or access change. The CBM step is still the Creator's, so the 120-hour reminder (D41) still goes to the Creator, who can chase the request.
 - **Only the title is required** on a request; the message and the documents are optional.
+
+### D52 — Marketing sets up permanent chains and works only with their own buyers (owner, 22 Dec 2026)
+
+**Status: DECIDED.** Replaces the "only Admin sets the default chain" part of D27.
+- **Marketing sets the default chain** when adding or editing a buyer, with the same people rules as Admin. A buyer they add has them as its Marketing person unless they name a colleague.
+- **Their own buyers only:** a Marketing person sees, edits and starts orders for the buyers whose default chain they are in, in New Order and in Buyer Master, and by direct link. A buyer with no Marketing person named stays visible to all of Marketing, so it can't disappear from everyone. Admin sees and edits all.
+- **Handing over:** naming a colleague as Marketing moves the buyer to them.
+- **Unchanged:** only Admin deletes buyers (D33). Marketing people already saw only orders they are named on or created. The buyer filter on the Orders list still offers every active buyer's name.

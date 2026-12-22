@@ -251,6 +251,70 @@ describe.skipIf(!TEST_DB_URL)('buyer chains, order numbers and documents to revi
     return chain;
   };
 
+  it('Marketing sets up permanent chains, and sees and starts orders only for their own (D52)', async () => {
+    const chain = (marketing: string[]) => [
+      { slot: 'MARKETING', employeeIds: marketing },
+      { slot: 'CREATOR', employeeIds: [ids.creator] },
+      { slot: 'PI_APPROVER', employeeIds: [ids.appr1] },
+      { slot: 'PAY_APPROVER', employeeIds: [ids.appr1] },
+    ];
+    // Added by Marketing without naming a Marketing person: it is theirs
+    const mine = await as.mkt2!.post('/v1/buyers', { name: 'Second Co', slots: chain([]) });
+    expect(mine.statusCode, mine.body).toBe(201);
+    const second = mine.json().id as string;
+    expect(
+      mine.json().slots.find((s: { slot: string }) => s.slot === 'MARKETING').people,
+    ).toMatchObject([{ id: ids.mkt2 }]);
+    // The same people rules as for Admin
+    const bad = await as.mkt2!.post('/v1/buyers', { name: 'Bad Co', slots: chain([ids.creator!]) });
+    expect(bad.statusCode).toBe(400);
+
+    const open = await as.admin!.post('/v1/buyers', { name: 'Unassigned Co' });
+    const unassigned = open.json().id as string;
+    const names = async (who: string, url: string) => {
+      const body = (await as[who]!.get(url)).json();
+      return ((body.items ?? body) as Array<{ name: string }>).map((b) => b.name).sort();
+    };
+    // One without a Marketing person stays visible to all of Marketing
+    for (const url of ['/v1/lookups/buyers?forOrder=yes', '/v1/buyers']) {
+      expect(await names('mkt', url)).toEqual(['Acme Imports', 'Unassigned Co']);
+      expect(await names('mkt2', url)).toEqual(['Second Co', 'Unassigned Co']);
+      expect(await names('admin', url)).toEqual(['Acme Imports', 'Second Co', 'Unassigned Co']);
+    }
+    // Nor by direct link, for reading, changing or starting an order
+    expect((await as.mkt!.get(`/v1/buyers/${second}`)).statusCode).toBe(404);
+    expect((await as.mkt!.get(`/v1/lookups/buyers/${second}/slots`)).statusCode).toBe(404);
+    const take = await as.mkt!.put(`/v1/buyers/${second}`, {
+      name: 'Second Co',
+      slots: chain([ids.mkt!]),
+    });
+    expect(take.statusCode).toBe(404);
+    const refused = await as.mkt!.post('/v1/orders', { buyerId: second });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json().error).toBe('BUYER_NOT_YOURS');
+    expect((await as.mkt2!.post('/v1/orders', { buyerId: second })).statusCode).toBe(201);
+    // Marketing people don't see each other's orders
+    expect((await as.mkt!.get('/v1/orders?q=Second')).json().total).toBe(0);
+
+    // Handing a buyer to a colleague moves it to them; saving a chain claims an unassigned one
+    const handed = await as.mkt2!.put(`/v1/buyers/${second}`, {
+      name: 'Second Co',
+      slots: chain([ids.mkt!]),
+    });
+    expect(handed.statusCode, handed.body).toBe(200);
+    expect(await names('mkt2', '/v1/buyers')).toEqual(['Unassigned Co']);
+    expect(
+      (
+        await as.mkt2!.put(`/v1/buyers/${unassigned}`, {
+          name: 'Unassigned Co',
+          slots: chain([ids.mkt2!]),
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(await names('mkt', '/v1/buyers')).toEqual(['Acme Imports', 'Second Co']);
+    expect((await as.mkt!.del(`/v1/buyers/${second}`)).statusCode).toBe(403);
+  });
+
   it('Marketing’s optional document and note reach the Creator on the CBM step (D48)', async () => {
     const { uploadId } = await upload('mkt', 'ORDER_BRIEF', 'request.pdf');
     await startOrder({ uploadId, notes: 'Two pallets' });

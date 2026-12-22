@@ -1,4 +1,4 @@
-import { SLOT_INFO, type Buyer } from '@docflow/shared';
+import { CURRENT_TEMPLATE, SLOT_INFO, type Buyer } from '@docflow/shared';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { Link } from 'react-router';
@@ -42,7 +42,9 @@ export function BuyersPage() {
       header: 'Default chain',
       className: 'min-w-64',
       cell: (b) => {
-        const missing = b.slots.filter((s) => s.people.length === 0).length;
+        const missing = b.slots.filter(
+          (s) => s.people.length === 0 && !CURRENT_TEMPLATE.optionalSlots?.includes(s.slot),
+        ).length;
         const marketing = b.slots.find((s) => s.slot === 'MARKETING')?.people[0]?.name;
         return (
           <span className="flex flex-col text-[13px]">
