@@ -11,7 +11,7 @@ import { useEffect, useState } from 'react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { toast } from 'sonner';
 import { ArtworkWaits } from '@/components/ArtworkWaits';
-import { CbmArtwork } from '@/components/CbmArtwork';
+import { CbmArtwork, DesignRequestPage } from '@/components/CbmArtwork';
 import { ArtworkFileButtons, DocumentButtons } from '@/components/DocumentButtons';
 import { PrivateBadge } from '@/components/PrivateBadge';
 import { Phase3Clock } from '@/components/Phase3Clock';
@@ -30,7 +30,8 @@ import {
 } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { api, errorMessage } from '@/lib/api';
+import { api, ApiError, errorMessage } from '@/lib/api';
+import { useMe } from '@/lib/auth';
 import { useRefreshOrder } from '@/lib/refresh';
 import { formatAmount, formatDateTime, formatFileSize } from '@/lib/format';
 import { clockText, ORDER_TONE, orderStatusLabel, PHASE_LABEL } from '@/lib/labels';
@@ -267,6 +268,7 @@ export function OrderPage() {
   const { id } = useParams<{ id: string }>();
   const location = useLocation();
   const [params, setParams] = useSearchParams();
+  const me = useMe().data;
   const tab = (
     ['chain', 'materials', 'history', 'details'].includes(params.get('tab') ?? '')
       ? params.get('tab')
@@ -292,11 +294,16 @@ export function OrderPage() {
     );
   }
   if (order.error) {
-    return (
+    const problem = (
       <PageBody>
         <ErrorState error={order.error} onRetry={() => order.refetch()} />
       </PageBody>
     );
+    // In Phase 1 an order is closed to Design, apart from the artwork asked of them (D53)
+    const closed = order.error instanceof ApiError && order.error.status === 404;
+    if (closed && me?.teams.includes('DESIGN'))
+      return <DesignRequestPage orderId={id!} notFound={problem} />;
+    return problem;
   }
   const o = order.data!;
   const template = findTemplate(o.templateKey, o.templateVersion);
@@ -399,20 +406,26 @@ export function OrderPage() {
                   </div>
                 ),
             )}
-            {o.canSeeArtwork && template.artworkPreparation && (
-              <CbmArtwork
-                orderId={o.id}
-                create={
-                  mine.find(
-                    (t) =>
-                      t.stepKey === template.artworkPreparation?.parent && t.side === 'SUBMITTER',
-                  )?.waitingSince
-                }
-              />
-            )}
             {o.canPostMarketingUpdate && <MarketingUpdateCard key={o.id} orderId={o.id} />}
             {o.phase >= 2 && <OrderHistory order={o} template={template} marketingOnly />}
-            <ChainView order={o} template={template} />
+            <ChainView
+              order={o}
+              template={template}
+              artwork={
+                o.canSeeArtwork && (
+                  <CbmArtwork
+                    orderId={o.id}
+                    create={
+                      mine.find(
+                        (t) =>
+                          t.stepKey === template.artworkPreparation?.parent &&
+                          t.side === 'SUBMITTER',
+                      )?.waitingSince
+                    }
+                  />
+                )
+              }
+            />
           </div>
         )}
         {tab === 'materials' && <ComponentTablesView orderId={o.id} />}

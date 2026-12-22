@@ -12,8 +12,11 @@ import { demoDriver, demoEmail, loadUser, PEOPLE } from './seed.js';
 // Stable keys: never recycle a key for another case. The immutable creation event survives a UI rename.
 export const CASES = [
   ['01-ART-CLARIFY', 'Sara: answer Design’s question; a second product remains with Design.'],
-  ['02-ART-REVIEW', 'Lina: review the replacement carton and leaflet after a Regulation return.'],
-  ['03-ART-CREATOR', 'Sara: accept or return the revised set after an earlier Creator return.'],
+  ['02-ART-REVIEW', 'Sara: check the replacement carton and leaflet, or ask Design for changes.'],
+  [
+    '03-ART-CREATOR',
+    'Sara: send the CBM with the revised artwork, or ask Design for changes again.',
+  ],
   ['04-CBM-RETURN', 'Sara: revise the CBM rejected by Marketing, no artwork requested.'],
   ['05-PI-ALL', 'Arjun: cast the outstanding PI Approver 1 ALL vote after Priya.'],
   [
@@ -41,7 +44,7 @@ export const CASES = [
   ],
   [
     '17-PACK-ART-RETURN',
-    'Lina: return the revised Phase 1 artwork again; use case 02 to test approval from the same starting state.',
+    'Sara: ask Design for changes to the revised Phase 1 artwork; use case 02 to test sending the CBM instead.',
   ],
   ['18-QA-DESIGN', 'Ananya: correct the second whole-order QA revision, now routed to Design.'],
   ['19-CONTAINER-RETURN', 'Imran: revise the container sizing sent back by Marketing.'],
@@ -123,12 +126,8 @@ async function populate(
           ),
         });
       await submit(1);
-      if (key === '03-ART-CREATOR') await action('lina', 'APPROVE');
-      await action(key === '03-ART-CREATOR' ? 'sara' : 'lina', 'RETURN', {
-        comment: 'Correct the pack count on the carton.',
-      });
+      await action('sara', 'RETURN', { comment: 'Correct the pack count on the carton.' });
       await submit(2);
-      if (key === '03-ART-CREATOR') await action('lina', 'APPROVE');
     } finally {
       await app.close();
     }

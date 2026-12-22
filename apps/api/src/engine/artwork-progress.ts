@@ -4,25 +4,27 @@ import type { Db } from '../db/client.js';
 import { artworkRequests, orderEvents } from '../db/schema.js';
 import type { Interval } from './clock.js';
 
-/** Where each action on an artwork request leaves it (template ARTWORK_ROUTES) */
-const AFTER: Record<string, ArtworkWait['state'] | 'ACCEPTED'> = {
+/** Who has a request after each action (template ARTWORK_ROUTES; APPROVE and ACCEPT are history) */
+const AFTER: Record<string, 'DESIGN' | 'CLARIFY' | 'BACK'> = {
   REQUEST: 'DESIGN',
   ANSWER: 'DESIGN',
   RETURN: 'DESIGN',
   ASK: 'CLARIFY',
-  SUBMIT: 'REGULATION',
-  APPROVE: 'CREATOR',
-  ACCEPT: 'ACCEPTED',
+  SUBMIT: 'BACK',
+  APPROVE: 'BACK',
+  ACCEPT: 'BACK',
 };
-const ORDER: ArtworkWait['state'][] = ['DESIGN', 'REGULATION', 'CLARIFY', 'CREATOR'];
+const ORDER: ArtworkWait['state'][] = ['DESIGN', 'CLARIFY'];
 
 export interface ArtworkProgress {
-  /** Requests not accepted yet, by who has them, each with how long (D51) */
+  /** Requests not back with the Creator yet, by who has them, each with how long (D51) */
   waits: ArtworkWait[];
-  /** When the last request was accepted, once none is open */
+  /** When the last request came back to the Creator, once none is out */
   backSince: Date | null;
-  /** While Design or Regulation had a request: not the Creator's time */
+  /** While Design had a request: not the Creator's time */
   away: Interval[];
+  /** Per request: the event that last handed it over, and every time Design has had it */
+  requests: Map<string, { handedOver: string; since: Date; design: Interval[] }>;
 }
 
 /**
@@ -44,6 +46,7 @@ export async function artworkProgress(
   const withArtwork = [...new Set(requests.map((r) => r.orderId))];
   const events = await db
     .select({
+      id: orderEvents.id,
       requestId: sql<string>`${orderEvents.details}->>'requestId'`,
       action: sql<string>`${orderEvents.details}->>'action'`,
       at: orderEvents.createdAt,
@@ -53,32 +56,36 @@ export async function artworkProgress(
     .orderBy(asc(orderEvents.createdAt));
 
   for (const orderId of withArtwork) {
-    const open: Array<{ state: ArtworkWait['state']; since: Date }> = [];
-    const accepted: Date[] = [];
-    const away: Interval[] = [];
+    const out: Array<{ state: ArtworkWait['state']; since: Date }> = [];
+    const back: Date[] = [];
+    const byRequest: ArtworkProgress['requests'] = new Map();
     for (const r of requests.filter((x) => x.orderId === orderId)) {
       const steps = events.filter((e) => e.requestId === r.id);
+      const design: Interval[] = [];
       steps.forEach((e, i) => {
         const state = AFTER[e.action];
         const endedAt = steps[i + 1]?.at ?? null;
-        if (state === 'DESIGN' || state === 'REGULATION') away.push({ startedAt: e.at, endedAt });
+        if (state === 'DESIGN') design.push({ startedAt: e.at, endedAt });
         if (endedAt || !state) return;
-        if (state === 'ACCEPTED') accepted.push(e.at);
-        else open.push({ state, since: e.at });
+        if (state === 'BACK') back.push(e.at);
+        else out.push({ state, since: e.at });
       });
+      const last = steps.at(-1);
+      if (last) byRequest.set(r.id, { handedOver: last.id, since: last.at, design });
     }
     result.set(orderId, {
       waits: ORDER.flatMap((state) => {
-        const mine = open.filter((o) => o.state === state);
+        const mine = out.filter((o) => o.state === state);
         if (mine.length === 0) return [];
         const since = new Date(Math.min(...mine.map((o) => o.since.getTime())));
         return [{ state, count: mine.length, since: since.toISOString() }];
       }),
       backSince:
-        open.length === 0 && accepted.length > 0
-          ? new Date(Math.max(...accepted.map((d) => d.getTime())))
+        out.length === 0 && back.length > 0
+          ? new Date(Math.max(...back.map((d) => d.getTime())))
           : null,
-      away,
+      away: [...byRequest.values()].flatMap((r) => r.design),
+      requests: byRequest,
     });
   }
   return result;

@@ -8,7 +8,6 @@ import {
   type WorkItem,
   type WorkQuery,
 } from '@docflow/shared';
-import { ArtworkQueue } from '@/components/CbmArtwork';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -104,7 +103,8 @@ export function WorkPage() {
       sortKey: 'order',
       cell: (w) => (
         <Link to={`/orders/${w.orderId}#task-${w.taskId}`} className="font-medium hover:underline">
-          {w.orderRef} · {w.buyerName}
+          {w.orderRef}
+          {w.buyerName && ` · ${w.buyerName}`}
         </Link>
       ),
     },
@@ -187,7 +187,6 @@ export function WorkPage() {
         description="Everything waiting for you, the longest-waiting first"
       />
       <PageBody>
-        <ArtworkQueue cover={query.tab === 'COVER'} />
         <ProductionDetails />
         <div
           role="tablist"

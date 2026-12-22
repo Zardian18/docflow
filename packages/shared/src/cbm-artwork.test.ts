@@ -10,7 +10,7 @@ describe('new-product artwork', () => {
       parent: 'cbm',
       creator: 'CREATOR',
       design: 'DESIGN',
-      review: 'REGULATION',
+      routes: { DESIGN: { SUBMIT: 'CREATOR' } },
     });
     for (let v = 1; v < 9; v++)
       expect(findTemplate(CURRENT_TEMPLATE.key, v).artworkPreparation).toBeUndefined();
