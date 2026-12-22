@@ -16,7 +16,7 @@ import {
   type TaskView,
   type Team,
 } from '@docflow/shared';
-import { and, asc, desc, eq, ne, sql, inArray, isNull, isNotNull } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, ne, sql, inArray, isNull, isNotNull } from 'drizzle-orm';
 import type { AuthUser } from '../auth/sessions.js';
 import type { Db } from '../db/client.js';
 import {
@@ -348,7 +348,8 @@ export async function orderDetail(db: Db, user: AuthUser, orderId: string): Prom
         })
         .from(artworkFiles)
         .innerJoin(artworkRequests, eq(artworkRequests.id, artworkFiles.requestId))
-        .where(eq(artworkRequests.orderId, o.id))
+        // Not the Creator's reference documents (version 0, D49): those stay on the request
+        .where(and(eq(artworkRequests.orderId, o.id), gt(artworkFiles.version, 0)))
         .orderBy(
           asc(artworkRequests.createdAt),
           asc(artworkFiles.version),

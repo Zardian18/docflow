@@ -1,4 +1,4 @@
-import { IdParam } from '@docflow/shared';
+import { IdParam, viewableInline } from '@docflow/shared';
 import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -66,6 +66,8 @@ export const artworkRoutes: FastifyPluginAsyncZod<
           requestId: requests.id,
           productName: requests.productName,
           state: requests.state,
+          // What the Creator attached to work from (D49)
+          documents: sql<number>`(select count(*)::int from artwork_files f where f.request_id = ${requests.id} and f.version = 0)`,
         })
         .from(requests)
         .innerJoin(orders, eq(orders.id, requests.orderId))
@@ -97,13 +99,15 @@ export const artworkRoutes: FastifyPluginAsyncZod<
           preparation: z.iso.datetime(),
           productName: z.string().trim().min(1).max(200),
           brief: z.string().trim().min(1).max(4000),
+          /** Optional documents for Design to work from, any accepted type (D49) */
+          uploadIds: z.array(z.uuid()).max(20).default([]),
         }),
       },
     },
     async (req, reply) => {
       const user = currentUser(req);
-      const result = await db.transaction(async (tx) => {
-        const ctx = await loadCtx(tx, req.params.id, true);
+      const check = async (q: typeof db | import('../db/client.js').Tx, lock: boolean) => {
+        const ctx = await loadCtx(q, req.params.id, lock);
         const cycle = ctx.template.artworkPreparation;
         if (!cycle || !inSlot(ctx, cycle.creator, user.id)) throw notFound('Artwork');
         if (
@@ -115,30 +119,65 @@ export const artworkRoutes: FastifyPluginAsyncZod<
         )
           throw conflict('PREPARATION_CLOSED', 'CBM preparation is no longer open.');
         const task = ctx.tasks.find((t) => t.stepKey === cycle.parent)!;
-        const [current] = await tx
+        const [current] = await q
           .select({ at: holderIntervals.startedAt })
           .from(holderIntervals)
           .where(and(eq(holderIntervals.taskId, task.id), isNull(holderIntervals.endedAt)));
         if (current?.at.toISOString() !== req.body.preparation)
           throw conflict('STALE_PREPARATION', 'CBM preparation changed. Refresh and try again.');
-        const [r] = await tx
-          .insert(requests)
-          .values({
+        return { ctx, cycle };
+      };
+      // Checked before any file is copied, and again under the lock
+      await check(db, false);
+      const { files, discard } = await prepareFiles(
+        db,
+        storage,
+        user.id,
+        req.params.id,
+        req.body.uploadIds.map((uploadId) => ({ uploadId, kind: 'ARTWORK' as const })),
+      );
+      let result: { id: string };
+      try {
+        result = await db.transaction(async (tx) => {
+          const { ctx, cycle } = await check(tx, true);
+          const [r] = await tx
+            .insert(requests)
+            .values({
+              orderId: ctx.order.id,
+              productName: req.body.productName,
+              brief: req.body.brief,
+            })
+            .returning({ id: requests.id });
+          if (files.length) {
+            await claimUploads(tx, files);
+            await tx.insert(artworkFiles).values(
+              files.map((f) => ({
+                requestId: r!.id,
+                version: 0,
+                documentName: f.fileName,
+                fileKey: f.fileKey,
+                fileName: f.fileName,
+                fileMime: f.fileMime,
+                fileSize: f.fileSize,
+                fileSha256: f.fileSha256,
+              })),
+            );
+          }
+          await tx.insert(orderEvents).values({
             orderId: ctx.order.id,
-            productName: req.body.productName,
-            brief: req.body.brief,
-          })
-          .returning({ id: requests.id });
-        await tx.insert(orderEvents).values({
-          orderId: ctx.order.id,
-          actorId: user.id,
-          actingAs: cycle.creator,
-          type: 'CBM_ARTWORK',
-          comment: req.body.brief,
-          details: { requestId: r!.id, productName: req.body.productName, action: 'REQUEST' },
+            actorId: user.id,
+            actingAs: cycle.creator,
+            type: 'CBM_ARTWORK',
+            comment: req.body.brief,
+            details: { requestId: r!.id, productName: req.body.productName, action: 'REQUEST' },
+          });
+          return r!;
         });
-        return r!;
-      });
+      } catch (error) {
+        await discard();
+        throw error;
+      }
+      await removeUploadObjects(storage, files);
       return reply.code(201).send(result);
     },
   );
@@ -275,20 +314,27 @@ export const artworkRoutes: FastifyPluginAsyncZod<
       const ctx = await loadCtx(db, id);
       if (!seesArtwork(currentUser(req), ctx)) throw notFound('Artwork');
       const [f] = await db
-        .select({ key: artworkFiles.fileKey, name: artworkFiles.fileName })
+        .select({
+          key: artworkFiles.fileKey,
+          name: artworkFiles.fileName,
+          mime: artworkFiles.fileMime,
+          submitted: requests.version,
+        })
         .from(artworkFiles)
         .innerJoin(requests, eq(requests.id, artworkFiles.requestId))
         .where(
           and(eq(requests.orderId, id), eq(requests.id, requestId), eq(artworkFiles.id, fileId)),
         );
-      if (!f) throw notFound('Artwork');
+      // Regulation joins a request, its reference documents included, once a set is submitted
+      if (!f || (!f.submitted && artworkNeedsSubmission(currentUser(req), ctx)))
+        throw notFound('Artwork');
       // Same short-lived plain link as every other document, so View and Download work as
       // ordinary browser navigations (no CORS dependency on the storage bucket).
       const link = await storage.presignGet(f.key, {
         fileName: f.name,
-        contentType: 'application/pdf',
+        contentType: f.mime,
         expiresInSeconds: 60,
-        disposition: req.query.mode === 'view' ? 'inline' : 'attachment',
+        disposition: req.query.mode === 'view' && viewableInline(f.mime) ? 'inline' : 'attachment',
       });
       return reply
         .header('cache-control', 'private, no-store')
@@ -316,6 +362,7 @@ export const artworkRoutes: FastifyPluginAsyncZod<
             version: artworkFiles.version,
             documentName: artworkFiles.documentName,
             fileName: artworkFiles.fileName,
+            fileMime: artworkFiles.fileMime,
           })
           .from(artworkFiles)
           .where(

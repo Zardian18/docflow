@@ -143,7 +143,14 @@ const artworkSchema = z.object({
   coverActions: z.string().array(),
   coverToken: z.string().nullable(),
   files: z.array(
-    z.object({ id: z.uuid(), version: z.number(), documentName: z.string(), fileName: z.string() }),
+    z.object({
+      id: z.uuid(),
+      /** 0: attached by the Creator with the request (D49); 1 and up: Design's sets */
+      version: z.number(),
+      documentName: z.string(),
+      fileName: z.string(),
+      fileMime: z.string().default('application/pdf'),
+    }),
   ),
   history: z.array(
     z.object({
@@ -172,15 +179,22 @@ export const api = {
             requestId: z.uuid(),
             ref: z.string(),
             productName: z.string(),
+            documents: z.number().default(0),
           }),
         ),
         cover ? '/v1/artwork-work?cover=yes' : '/v1/artwork-work',
         signal,
       ),
-    create: (id: string, productName: string, brief: string, preparation: string) =>
+    create: (
+      id: string,
+      productName: string,
+      brief: string,
+      preparation: string,
+      uploadIds: string[],
+    ) =>
       request(`/v1/orders/${seg(id)}/artwork`, {
         method: 'POST',
-        body: { productName, brief, preparation },
+        body: { productName, brief, preparation, uploadIds },
       }),
     act: (
       r: Artwork,

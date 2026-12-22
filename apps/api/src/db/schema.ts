@@ -727,10 +727,12 @@ export const artworkFiles = pgTable(
     requestId: uuid('request_id')
       .notNull()
       .references(() => artworkRequests.id, { onDelete: 'cascade' }),
+    // 0: attached by the Creator with the request (D49); 1 and up: Design's submitted sets
     version: integer('version').notNull(),
     documentName: text('document_name').notNull(),
     fileKey: text('file_key').notNull(),
     fileName: text('file_name').notNull(),
+    fileMime: text('file_mime').notNull().default('application/pdf'),
     fileSha256: text('file_sha256').notNull(),
     fileSize: integer('file_size').notNull(),
   },

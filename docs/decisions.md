@@ -511,3 +511,11 @@ Kept as internal legacy IDs only (renaming needs an enum migration and would not
 - **For the Creator:** on New Order, Marketing can attach one document (any accepted type, 20 MB) and write a note. Both are optional. The Creator gets them on the CBM step and on My Work. The document has its own kind, `ORDER_BRIEF` ("Document from Marketing"): named people on the order, Approvers and Admin can open it; no team can, since it may carry the buyer's prices or details. The note is the order's existing notes field, renamed on screen.
 - **Approver 2 is optional** in both chains (PI approval and payment check); Approver 1 stays required. An order with nobody in Approver 2 moves on after Approver 1. Marketing can add or remove Approver 2 until that stage starts. In the template this is `optionalSlots`; an empty optional stage is skipped by the engine (`stageSkipped`).
 - **Live data cleared at the owner's request:** the one existing buyer, its chain and its only order were deleted from production on this date. Employees and their accounts were kept.
+
+### D49 — Documents with a new-product artwork request (owner, 22 Dec 2026)
+
+**Status: DECIDED.** Extends D44. When the Creator asks Design for artwork during CBM preparation, they can attach documents (optional, up to 20, any accepted type).
+- **Design sees them on My Work,** inside the request, with a count on its line. During Phase 1 these, and the request's own artwork sets, are the only files of the order Design can open; the order, its history, Marketing's document and note (D48) stay closed until Design joins in Phase 2. The API enforces this.
+- **Others:** the Creator and Approvers see them; Regulation sees them once Design has submitted a set, like the rest of the request. Admin and Marketing do not (D44).
+- **Design already sends several documents** per set ("Add another PDF"); those stay PDF only.
+- **Storage:** `artwork_files` with `version = 0`; Design's sets start at 1. No template change, so orders already in CBM preparation get it too. Documents can't be added to a request already sent.

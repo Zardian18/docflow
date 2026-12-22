@@ -1,3 +1,4 @@
+import { viewableInline } from '@docflow/shared';
 import { useState } from 'react';
 import { workPollInterval } from '@/lib/work-arrivals';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -32,6 +33,47 @@ function useRefresh() {
     );
   };
 }
+type ArtworkFile = Artwork['files'][number];
+function FileList({ row, files, label }: { row: Artwork; files: ArtworkFile[]; label: string }) {
+  if (!files.length) return null;
+  return (
+    <div>
+      <p className="text-muted-foreground text-xs font-medium">{label}</p>
+      <ul aria-label={label} className="mt-1 space-y-1">
+        {files.map((f) => (
+          <li key={f.id}>
+            {f.version > 0 && `Set ${f.version} · ${f.documentName} · `}
+            {f.fileName}{' '}
+            <span className="inline-flex gap-1 align-middle">
+              {viewableInline(f.fileMime) && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label={`View ${f.documentName}`}
+                  onClick={() => void openArtworkFile(row.orderId, row.id, f.id, 'view')}
+                >
+                  View
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label={`Download ${f.documentName}`}
+                onClick={() => void openArtworkFile(row.orderId, row.id, f.id, 'download')}
+              >
+                Download
+              </Button>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+const emptyAttachment = () => ({
+  key: crypto.randomUUID(),
+  upload: { kind: 'empty' } as UploadState,
+});
 function RequestCard({ row }: { row: Artwork }) {
   const [comment, setComment] = useState('');
   const [fields, setFields] = useState<{ name: string; upload: UploadState }[]>([
@@ -65,33 +107,12 @@ function RequestCard({ row }: { row: Artwork }) {
         {row.productName} · {states[row.state]}
       </h3>
       <p className="whitespace-pre-wrap">{row.brief}</p>
-      {row.files.length > 0 && (
-        <ul>
-          {row.files.map((f) => (
-            <li key={f.id}>
-              Set {f.version} · {f.documentName} · {f.fileName}{' '}
-              <span className="inline-flex gap-1 align-middle">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  aria-label={`View ${f.documentName}`}
-                  onClick={() => void openArtworkFile(row.orderId, row.id, f.id, 'view')}
-                >
-                  View
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  aria-label={`Download ${f.documentName}`}
-                  onClick={() => void openArtworkFile(row.orderId, row.id, f.id, 'download')}
-                >
-                  Download
-                </Button>
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
+      <FileList
+        row={row}
+        files={row.files.filter((f) => f.version === 0)}
+        label="Documents from the Creator"
+      />
+      <FileList row={row} files={row.files.filter((f) => f.version > 0)} label="Artwork sets" />
       {row.history.map((e, i) => (
         <p key={i} className="text-muted-foreground">
           {e.actor} · {labels[e.details.action] ?? 'Requested artwork'}
@@ -171,7 +192,15 @@ export function CbmArtwork({
   only?: string;
 }) {
   const [name, setName] = useState(''),
-    [brief, setBrief] = useState('');
+    [brief, setBrief] = useState(''),
+    [attachments, setAttachments] = useState(() => [emptyAttachment()]);
+  const uploadIds = attachments.flatMap((a) =>
+    a.upload.kind === 'done' ? [a.upload.uploadId] : [],
+  );
+  // An empty row is fine (documents are optional); an unfinished or failed one is not dropped
+  const uploadsSettled = attachments.every(
+    (a) => a.upload.kind === 'done' || a.upload.kind === 'empty',
+  );
   const refresh = useRefresh();
   const rows = useQuery({
     queryKey: ['artwork', orderId],
@@ -179,10 +208,11 @@ export function CbmArtwork({
     retry: false,
   });
   const add = useMutation({
-    mutationFn: () => api.artwork.create(orderId, name, brief, create!),
+    mutationFn: () => api.artwork.create(orderId, name, brief, create!, uploadIds),
     onSuccess: async () => {
       setName('');
       setBrief('');
+      setAttachments([emptyAttachment()]);
       await refresh();
     },
   });
@@ -212,8 +242,54 @@ export function CbmArtwork({
             Artwork brief
             <Textarea value={brief} onChange={(e) => setBrief(e.target.value)} />
           </label>
+          <div role="group" aria-label="Documents for Design" className="space-y-2">
+            <p>Documents for Design (optional)</p>
+            <p className="text-muted-foreground text-sm">
+              Design sees these with the request, and no other document of this order.
+            </p>
+            {attachments.map((a, i) => (
+              <div key={a.key} className="space-y-1">
+                <FileDropzone
+                  compact
+                  label="Attach a document, or drop it here"
+                  state={a.upload}
+                  onChange={(upload) =>
+                    setAttachments((old) =>
+                      old.map((x) => (x.key === a.key ? { ...x, upload } : x)),
+                    )
+                  }
+                />
+                {a.upload.kind !== 'uploading' && attachments.length > 1 && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setAttachments((old) => old.filter((x) => x.key !== a.key))}
+                  >
+                    Remove document {i + 1}
+                  </Button>
+                )}
+                {a.upload.kind === 'error' && attachments.length === 1 && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setAttachments([emptyAttachment()])}
+                  >
+                    Continue without it
+                  </Button>
+                )}
+              </div>
+            ))}
+            {attachments.length < 20 && attachments.every((a) => a.upload.kind !== 'empty') && (
+              <Button
+                variant="outline"
+                onClick={() => setAttachments((old) => [...old, emptyAttachment()])}
+              >
+                Add another document
+              </Button>
+            )}
+          </div>
           <Button
-            disabled={!name.trim() || !brief.trim() || add.isPending}
+            disabled={!name.trim() || !brief.trim() || !uploadsSettled || add.isPending}
             onClick={() => add.mutate()}
           >
             Request artwork
@@ -241,6 +317,8 @@ export function ArtworkQueue({ cover = false }: { cover?: boolean }) {
         <details key={r.requestId} className="bg-card mb-3 min-w-0 rounded-xl border p-3">
           <summary className="cursor-pointer font-medium wrap-anywhere">
             Artwork · {r.productName} · {r.ref}
+            {r.documents > 0 &&
+              ` · ${r.documents} ${r.documents === 1 ? 'document' : 'documents'} attached`}
           </summary>
           <CbmArtwork orderId={r.orderId} only={r.requestId} />
         </details>

@@ -1,0 +1,1 @@
+ALTER TABLE "artwork_files" ADD COLUMN "file_mime" text DEFAULT 'application/pdf' NOT NULL;
